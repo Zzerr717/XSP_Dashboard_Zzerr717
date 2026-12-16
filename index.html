@@ -2,86 +2,154 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07090c">
+  <meta name="description" content="XSP call and put dashboard with completed-bar indicators, Mason's checklist, and VIX-based expected moves.">
   <title>XSP Weekly Call Dashboard</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2310151c'/%3E%3Cpath d='M6 22 L12 14 L16 18 L24 8' fill='none' stroke='%233dd68c' stroke-width='2.5'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <script src="https://cdn.jsdelivr.net/npm/chartjs-plugin-annotation"></script>
+  <link rel="modulepreload" href="engine.js">
+  <link rel="modulepreload" href="chart.js">
+  <link rel="preconnect" href="https://proxy.cors.dev">
 </head>
 <body>
-  <header>
-    <h1>XSP Weekly Call Dashboard</h1>
-    <div class="price-header">
-      <span id="currentPrice">—</span>
-      <span id="priceChange">—</span>
-      <span class="dte-badge">7–14 DTE</span>
-    </div>
-    <p class="disclaimer">Personal tool · Delayed data · Not financial advice</p>
-  </header>
+  <a class="skip" href="#chart-heading">Skip to chart</a>
+  <div class="page">
+    <header class="top">
+      <div class="top-row">
+        <div>
+          <h1>XSP Weekly Call Dashboard</h1>
+          <p class="disclaimer">Not investment advice. Options, especially short-dated, can lose value quickly. Delayed data — cross-check a live chart.</p>
+        </div>
+        <button id="refresh" type="button">Refresh</button>
+      </div>
+      <div id="quote" class="quote" aria-live="polite">
+        <p class="wait">Loading the last completed bar…</p>
+      </div>
+      <p id="status" class="status" role="status"></p>
+    </header>
 
-  <div class="grid">
-    <div class="card chart-card">
-      <h2>Hourly Chart + Levels</h2>
-      <canvas id="priceChart"></canvas>
-      <p id="chartStatus" class="status">Loading...</p>
-    </div>
-
-    <div class="card verdict-card">
-      <h2>Setup Verdict</h2>
-      <div id="setupScore" class="score">—</div>
-      <div id="verdict" class="verdict">—</div>
-      <p id="verdictReason">Analyzing...</p>
-      <p id="scoreExplanation" class="insight"></p>
-    </div>
-
-    <div class="card">
-      <h2>Key Levels</h2>
-      <div id="levels"></div>
-      <p id="levelsExplanation" class="insight"></p>
+    <div class="strip">
+      <section class="card" aria-labelledby="cal-title">
+        <h2 id="cal-title">Calendar</h2>
+        <div id="calendar"><p class="meta">Loading high-impact USD events…</p></div>
+      </section>
+      <section class="card" aria-labelledby="news-title">
+        <h2 id="news-title">Headlines</h2>
+        <div id="headlines"><p class="meta">Loading CNBC…</p></div>
+      </section>
     </div>
 
-    <div class="card">
-      <h2>Expected Move & Targets</h2>
-      <div id="targets"></div>
-      <p id="emExplanation" class="insight"></p>
+    <div id="flag"></div>
+    <div id="horizons" class="horizons">
+      <article class="horizon"><h3>0DTE</h3><p class="meta">Loading…</p></article>
+      <article class="horizon"><h3>1DTE</h3><p class="meta">Loading…</p></article>
+      <article class="horizon"><h3>Weekly</h3><p class="meta">Loading…</p></article>
+      <article class="horizon"><h3>Monthly</h3><p class="meta">Loading…</p></article>
     </div>
 
-    <div class="card">
-      <h2>VIX & Volatility</h2>
-      <div id="volPanel"></div>
-      <p id="vixExplanation" class="insight"></p>
+    <div class="main">
+      <section class="card chart-card">
+        <div class="card-head">
+          <h2 id="chart-heading">XSP chart</h2>
+          <div class="seg" id="tf" role="group" aria-label="Timeframe">
+            <button type="button" data-tf="h1" aria-pressed="true">1H</button>
+            <button type="button" data-tf="m5" aria-pressed="false">5m</button>
+          </div>
+          <div class="seg" aria-label="Chart zoom">
+            <button type="button" id="zoom-out" aria-label="Zoom out">−</button>
+            <button type="button" id="zoom-in" aria-label="Zoom in">+</button>
+            <button type="button" id="zoom-fit">Fit</button>
+          </div>
+        </div>
+        <p class="legend">
+          <span><i class="swatch" style="background:#f5b042"></i>9 EMA</span>
+          <span><i class="swatch" style="background:#6cb6ff"></i>20 EMA</span>
+          <span><i class="swatch" style="background:#d2a8ff"></i>VWAP ±1σ / ±2σ</span>
+          <span><i class="swatch" style="background:#3dd68c"></i>PDH</span>
+          <span><i class="swatch" style="background:#ff5d73"></i>PDL</span>
+          <span><i class="swatch" style="background:#f5b042"></i>Opening range</span>
+          <span><i class="swatch" style="background:#8eb4ff"></i>Pivot</span>
+        </p>
+        <div class="chart-wrap">
+          <canvas id="chart-canvas" aria-label="Candlestick chart of XSP with EMA, VWAP bands, and level lines"></canvas>
+        </div>
+        <div id="readings" class="chips"></div>
+        <p id="chart-meta" class="meta"></p>
+      </section>
+      <div class="side">
+        <section class="card">
+          <h2>Call checklist</h2>
+          <div id="call"><p class="meta">Waiting for the last completed bar.</p></div>
+        </section>
+        <section class="card">
+          <h2>Put checklist</h2>
+          <div id="put"><p class="meta">Waiting for the last completed bar.</p></div>
+        </section>
+        <section class="card">
+          <h2>Score history</h2>
+          <div id="history"><p class="meta">Scores are stored on this device as each bar closes.</p></div>
+        </section>
+      </div>
     </div>
 
-    <div class="card">
-      <h2>Momentum</h2>
-      <div id="momentumPanel"></div>
-      <p id="momentumExplanation" class="insight"></p>
+    <div class="cols-3">
+      <section class="card">
+        <h2>Key levels</h2>
+        <div id="levels"><p class="meta">Loading prior day, premarket, and swings…</p></div>
+      </section>
+      <section class="card">
+        <h2>Ranges and VWAP</h2>
+        <div id="ranges"><p class="meta">Loading opening range, pivots, and VWAP…</p></div>
+      </section>
+      <section class="card">
+        <h2>Volatility</h2>
+        <div id="vol"><p class="meta">Loading the VIX strip…</p></div>
+      </section>
     </div>
 
-    <div class="card">
-      <h2>Volume Path (7–14 DTE Calls)</h2>
-      <div id="volumePath"></div>
-      <p id="volumeExplanation" class="insight"></p>
+    <section class="card" style="margin-top:12px">
+      <h2>Leadership</h2>
+      <div id="leaders"><p class="meta">Loading sector and mega-cap day changes…</p></div>
+    </section>
+
+    <div class="cols-2">
+      <section class="card unavailable">
+        <h2>Options flow</h2>
+        <p class="pill">Unavailable</p>
+        <ul>
+          <li>Put/call ratio</li>
+          <li>Open interest by strike</li>
+          <li>Max pain</li>
+          <li>Call and put walls</li>
+          <li>Gamma exposure</li>
+          <li>True IV rank</li>
+        </ul>
+        <p class="meta">Not estimated. Yahoo's options chain returns 401 and Cboe's delayed quotes return 403. These stay blank instead of a made-up number.</p>
+      </section>
+      <section class="card unavailable">
+        <h2>Internals</h2>
+        <p class="pill">Unavailable</p>
+        <ul>
+          <li>NYSE TICK</li>
+          <li>Advance/decline (ADD)</li>
+        </ul>
+        <p class="meta">Not estimated. No free source for TICK or ADD is wired in, so the panel stays empty.</p>
+      </section>
     </div>
 
-    <div class="card">
-      <h2>Risk / Reward</h2>
-      <div id="rrPanel"></div>
-      <p id="rrExplanation" class="insight"></p>
-    </div>
+    <section class="card" style="margin-top:12px">
+      <h2>Risk</h2>
+      <div id="risk">
+        <p class="meta">Waiting for the checklist.</p>
+        <p class="disclaimer">Not investment advice. Options, especially short-dated, carry a high risk of rapid loss. Cross-check every level on a live chart.</p>
+      </div>
+    </section>
 
-    <div class="card">
-      <h2>Confluence Checklist</h2>
-      <div id="checklist"></div>
-      <p id="checklistExplanation" class="insight"></p>
-    </div>
-
-    <div class="card">
-      <h2>Preferred Setup</h2>
-      <p id="setup">Waiting for data...</p>
-    </div>
+    <footer>
+      <p>Not investment advice. Options, especially short-dated contracts, carry a high risk of rapid loss. Cross-check every level on a live chart before using it. Signals use the last completed regular-session bar, not the clock on this device. ^XSP has no volume, so volume and VWAP come from SPY and the VWAP line is scaled onto the XSP chart.</p>
+    </footer>
   </div>
-
-  <script src="script.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>
