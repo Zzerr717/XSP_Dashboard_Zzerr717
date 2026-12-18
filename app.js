@@ -298,23 +298,178 @@ function definition(label, value) {
   return [h("dt", { text: label }), h("dd", { text: value })];
 }
 
+function toneOf(verdict) {
+  if (verdict === "GO") return "go";
+  if (verdict === "WATCH") return "watch";
+  return "nogo";
+}
+
+function renderDecision(model) {
+  const call = model.decision.dte0;
+  const swing = model.decision.dte14;
+  const callTone = toneOf(call.verdict);
+  const swingTone = toneOf(swing.verdict);
+  const callHost = document.getElementById("dte0-decision");
+  const swingHost = document.getElementById("dte14-decision");
+  callHost.className = `card decision-card ${callTone}`;
+  swingHost.className = `card decision-card ${swingTone}`;
+  const swingMove = model.plans.dte14;
+  const swingRange = swingMove.move == null
+    ? "2-week expected move unavailable."
+    : `2-week 1σ ±${price(swingMove.move)} (${swingMove.pct.toFixed(2)}%), ${price(swingMove.lower)} – ${price(swingMove.upper)}.`;
+  callHost.replaceChildren(...[
+    h("p", { class: "kicker", text: "0DTE call" }),
+    h("p", { class: `decision-verdict ${callTone}`, text: call.label }),
+    call.grade && call.grade !== "NO-GO" ? h("p", { class: "kicker", text: `Grade ${call.grade}` }) : null,
+    h("p", { class: "decision-why", text: call.reason }),
+  ].filter(Boolean));
+  swingHost.replaceChildren(...[
+    h("p", { class: "kicker", text: "2-week call · ~14 DTE" }),
+    h("p", { class: `decision-verdict ${swingTone}`, text: swing.label }),
+    swing.grade && swing.grade !== "NO-GO" ? h("p", { class: "kicker", text: `Grade ${swing.grade}` }) : null,
+    h("p", { class: "decision-why", text: swing.reason }),
+    h("p", { class: "meta", text: swingRange }),
+  ].filter(Boolean));
+
+  const vol = model.vol;
+  const term = vol.backwardation?.length ? "Backwardation" : vol.ratio9 == null ? "Term n/a" : "Contango";
+  const clock = model.decision.clock;
+  const regime = document.getElementById("regime");
+  regime.className = "card decision-card";
+  const change = model.xsp.change;
+  regime.replaceChildren(
+    h("p", { class: "kicker", text: "^XSP regime" }),
+    h("p", { class: "regime-px", text: price(model.headerPrice) }),
+    h("p", { class: `chg ${change > 0 ? "up" : change < 0 ? "down" : "flat"}`, text: `${signed(change)}  ${percent(model.xsp.changePct)}` }),
+    h("p", { class: "decision-why", text: `Signal-bar SPY ${price(model.spy.signal)} is ${model.readings.aboveVwap ? "above" : "below"} session VWAP ${price(model.readings.vwap)}.` }),
+    h("p", { class: "meta", text: `^VIX ${vol.vix == null ? "—" : vol.vix.toFixed(2)} ${vol.vixDir || ""} · VIX9D ${vol.vix9d == null ? "—" : vol.vix9d.toFixed(2)} · ${term}${vol.ratio9 == null ? "" : ` · VIX9D/VIX ${vol.ratio9.toFixed(2)}`}` }),
+    h("p", { class: `session-pill ${clock.id}`, text: clock.label }),
+    h("p", { class: "meta", text: clock.detail }),
+    h("p", { class: "meta", text: `Last completed bar ${barWindow(model.barT, model.barEnd)}.` }),
+  );
+  const banner = document.getElementById("closed-banner");
+  if (model.decision.closedLabel) {
+    banner.hidden = false;
+    banner.textContent = model.decision.closedLabel;
+  } else {
+    banner.hidden = true;
+    banner.textContent = "";
+  }
+}
+
+function money(value) {
+  return value == null ? "—" : `±${price(value)}`;
+}
+
+function levelList(rows) {
+  if (!rows?.length) return h("p", { class: "meta", text: "None from the current bar." });
+  return h("div", { class: "rows" }, rows.map((row) => h("div", { class: "row" }, [
+    h("span", { text: row.label }),
+    h("span", { text: price(row.price) }),
+  ])));
+}
+
+function renderStrike(strike, zone) {
+  if (!strike) return null;
+  return h("div", { class: "strike" }, [
+    h("p", { class: "kicker", text: "Strike idea · not a premium" }),
+    h("p", { class: "strike-px", text: strike.label }),
+    strike.spread ? h("p", { class: "strike-alt", text: strike.spread.label }) : null,
+    h("p", { class: "reason", text: strike.rationale }),
+    zone ? h("p", { class: "zone", text: zone }) : null,
+    h("p", { class: "disclaimer", text: strike.disclaimer }),
+  ]);
+}
+
+function renderBlockers(title, lines, soft) {
+  const items = (lines || []).filter(Boolean);
+  if (!items.length) return null;
+  return h("div", { class: soft ? "blockers soft" : "blockers" }, [
+    h("p", { class: "kicker", text: title }),
+    h("ul", {}, items.map((line) => h("li", { text: line }))),
+  ]);
+}
+
+function renderPlans(model) {
+  const zero = model.plans.dte0;
+  const two = model.plans.dte14;
+  const zeroTone = toneOf(zero.judge.verdict);
+  const twoTone = toneOf(two.judge.verdict);
+  const zeroHost = document.getElementById("plan0");
+  const twoHost = document.getElementById("plan14");
+  const zeroKids = [
+    h("h2", { text: "0DTE trade plan" }),
+    h("p", { class: `grade-line ${zeroTone}`, text: zero.judge.verdict === "GO" ? `Grade ${zero.judge.grade} · high-probability call` : zero.judge.verdict === "WATCH" ? `Grade ${zero.judge.grade} · selective` : "NO-GO · stand down" }),
+    renderStrike(zero.strike, zero.zone),
+    zero.strike && zero.judge.verdict !== "GO" ? renderBlockers("Why this is not a full GO", zero.judge.blockers, true) : null,
+    zero.strike ? null : renderBlockers("Why not to enter", zero.judge.blockers.length ? zero.judge.blockers : [zero.judge.reason]),
+    zero.judge.warning ? h("p", { class: "banner vix-warn", text: zero.judge.warning }) : null,
+    h("div", { class: "rows" }, [
+      h("div", { class: "row" }, [h("span", { text: "Remaining-session 1σ" }), h("span", { text: money(zero.emRemaining) })]),
+      h("div", { class: "row" }, [h("span", { text: "Full day from VIX1D" }), h("span", { text: money(zero.emDay) })]),
+      h("div", { class: "row" }, [h("span", { text: "Full day from VIX" }), h("span", { text: money(zero.emDayVix) })]),
+      h("div", { class: "row" }, [h("span", { text: "Full day from VIX9D" }), h("span", { text: money(zero.emDayVix9) })]),
+      h("div", { class: "row" }, [h("span", { text: zero.roomLabel ? `Room to ${zero.roomLabel}` : "Overhead structure" }), h("span", { text: zero.room == null ? "Above ORH, PDH, and R1" : `${zero.room.toFixed(2)} pts` })]),
+    ]),
+    h("p", { class: "meta", text: zero.emNote }),
+    h("h3", { class: "sub", text: "Invalidation" }),
+    levelList(zero.invalidation),
+    h("h3", { class: "sub", text: "Targets" }),
+    levelList(zero.targets),
+  ];
+  const twoKids = [
+    h("h2", { text: "2-week trade plan" }),
+    h("p", { class: `grade-line ${twoTone}`, text: two.judge.verdict === "GO" ? "GO · 14 DTE call" : two.judge.verdict === "WATCH" ? "WATCH · 14 DTE" : "NO-GO · stand down" }),
+    renderStrike(two.strike, two.zone),
+    two.strike && two.judge.verdict !== "GO" ? renderBlockers("Why this is not a full GO", two.judge.blockers, true) : null,
+    two.strike ? null : renderBlockers("Why not to enter", two.judge.blockers.length ? two.judge.blockers : [two.judge.reason]),
+    two.judge.warning ? h("p", { class: "banner vix-warn", text: two.judge.warning }) : h("p", { class: "reason", text: two.regimeDetail }),
+    h("p", { class: "formula", text: two.formula }),
+    h("div", { class: "rows" }, [
+      h("div", { class: "row" }, [h("span", { text: "1σ upper / lower" }), h("span", { text: two.upper == null ? "—" : `${price(two.upper)} / ${price(two.lower)}` })]),
+      h("div", { class: "row" }, [h("span", { text: "VIX9D cross-check" }), h("span", { text: two.moveVix9 == null ? "—" : `${money(two.moveVix9)} on the same √(14/365)` })]),
+      h("div", { class: "row" }, [h("span", { text: "20D / 50D SMA" }), h("span", { text: `${price(two.sma20)} / ${price(two.sma50)}` })]),
+      h("div", { class: "row" }, [h("span", { text: "5-day high / low" }), h("span", { text: `${price(two.fiveHigh)} / ${price(two.fiveLow)}` })]),
+      h("div", { class: "row" }, [h("span", { text: "PDH / PDL" }), h("span", { text: `${price(two.pdh)} / ${price(two.pdl)}` })]),
+      h("div", { class: "row" }, [h("span", { text: "Swing invalidation" }), h("span", { text: price(two.invalidation) })]),
+    ]),
+    h("p", { class: "meta", text: "Primary 1σ is ^XSP × (^VIX / 100) × √(14/365). VIX is a 30-day implied vol, scaled by the square root of time. It is not a listed 14-day IV. The VIX9D line uses that same clock with the 9-day tenor as a cross-check." }),
+    h("h3", { class: "sub", text: "2-week checklist" }),
+    ...two.judge.checklist.map((item) => h("div", { class: `check ${item.pass ? "pass" : "fail"}` }, [
+      h("span", { class: "mark", text: item.pass ? "PASS" : "FAIL" }),
+      h("span", { class: "check-copy" }, [
+        h("strong", { text: item.name }),
+        h("small", { text: item.detail }),
+      ]),
+    ])),
+    h("h3", { class: "sub", text: "Magnets" }),
+    levelList(two.targets),
+  ];
+  zeroHost.replaceChildren(...zeroKids.filter(Boolean));
+  twoHost.replaceChildren(...twoKids.filter(Boolean));
+}
+
 function renderHorizons(model) {
   document.getElementById("horizons").replaceChildren(...model.horizons.map((card) => {
     const band = card.em;
+    const big = card.verdict === "HIGH-PROBABILITY GO"
+      ? "GO"
+      : card.verdict || (card.bias === "neutral" ? "NEUTRAL" : card.bias.toUpperCase());
+    const tone = card.verdict ? toneOf(card.verdict === "HIGH-PROBABILITY GO" ? "GO" : card.verdict) : card.bias;
     return h("article", { class: `horizon bias-${card.bias}` }, [
       h("header", {}, [
         h("h3", { text: card.title }),
         h("span", { text: card.window }),
       ]),
-      h("div", { class: `bias ${card.bias}`, text: card.bias === "neutral" ? "NEUTRAL" : card.bias.toUpperCase() }),
+      h("div", { class: `bias ${tone}`, text: big }),
       h("p", { class: "reason", text: card.reason }),
       h("dl", {}, [
-        definition("Suggested", card.bias === "neutral" ? "Stand aside" : card.dte),
+        definition("Suggested", card.bias === "neutral" ? "Stand aside" : card.bias === "watch" ? "Watch" : card.dte),
         definition("Invalidation", card.invalidation == null ? "—" : price(card.invalidation)),
         definition("VIX 1σ", band ? `${price(band.low)} – ${price(band.high)}` : "—"),
         definition("ATR check", card.atrMove == null ? "—" : `±${price(card.atrMove)}`),
       ]),
-      h("p", { class: "meta", text: `${card.emNote}. ${card.atrNote}. VIX-based estimate.` }),
+      h("p", { class: "meta", text: `${card.formula ? `${card.formula}. ` : ""}${card.emNote}. ${card.atrNote}. Calculated estimate, not a forecast.` }),
     ]);
   }));
 }
@@ -504,13 +659,13 @@ function renderQuote(model) {
         h("span", { text: signed(change) }),
         h("span", { text: percent(model.xsp.changePct) }),
       ]),
-      h("div", { class: `pill ${open ? "live" : "closed"}`, text: open ? "CASH OPEN" : "CASH CLOSED" }),
+      h("div", { class: `pill ${open ? "live" : "closed"}`, text: open ? "CASH OPEN" : "MARKET CLOSED" }),
     ]),
     h("p", { class: "subline", text: `SPY ${price(model.spy.price)} · VWAP ${price(model.readings.vwap)} · volume ${model.readings.volRatio.toFixed(2)}× · VIX ${model.vol.vix?.toFixed(2) ?? "—"} ${model.vol.vixDir}` }),
     h("p", { class: "subline", text: `VIX1D ${model.vol.vix1d?.toFixed(2) ?? "—"} · VIX9D ${model.vol.vix9d?.toFixed(2) ?? "—"} · VIX3M ${model.vol.vix3m?.toFixed(2) ?? "—"}` }),
     h("p", { class: "bar-time" }, [
       h("time", { datetime: new Date(model.barT * 1000).toISOString(), text: `Last completed bar ${barWindow(model.barT, model.barEnd)}` }),
-      document.createTextNode(open ? " · refreshes about every 60s" : " · no polling while the cash session is closed"),
+      document.createTextNode(open ? " · refreshes about every 60s" : " · Market Closed — Showing Last Completed RTH Bar"),
     ]),
   ];
   if (Math.abs(model.headerPrice - model.readings.close) > 0.05) {
@@ -630,6 +785,8 @@ const chart = createChart(document.getElementById("chart-canvas"));
 function paint(next) {
   model = next;
   renderQuote(next);
+  renderDecision(next);
+  renderPlans(next);
   renderFlag(next);
   renderHorizons(next);
   renderChecks("call", next.call);

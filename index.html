@@ -4,8 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#07090c">
-  <meta name="description" content="XSP call and put dashboard with completed-bar indicators, Mason's checklist, and VIX-based expected moves.">
-  <title>XSP Weekly Call Dashboard</title>
+  <meta name="description" content="XSP 0DTE and 2-week call dashboard. Verdicts, expected moves, and $1 strike levels are calculated from the last completed bar.">
+  <title>XSP 0DTE &amp; 2-Week Call Dashboard</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%2310151c'/%3E%3Cpath d='M6 22 L12 14 L16 18 L24 8' fill='none' stroke='%233dd68c' stroke-width='2.5'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <link rel="modulepreload" href="engine.js">
@@ -18,8 +18,8 @@
     <header class="top">
       <div class="top-row">
         <div>
-          <h1>XSP Weekly Call Dashboard</h1>
-          <p class="disclaimer">Not investment advice. Options, especially short-dated, can lose value quickly. Delayed data — cross-check a live chart.</p>
+          <h1>XSP 0DTE &amp; 2-Week</h1>
+          <p class="disclaimer">Not investment advice. Options, especially short-dated, can lose value quickly. Delayed data — cross-check a live chart. Strike ideas are $1 index levels, not premiums.</p>
         </div>
         <button id="refresh" type="button">Refresh</button>
       </div>
@@ -28,6 +28,32 @@
       </div>
       <p id="status" class="status" role="status"></p>
     </header>
+
+    <p id="closed-banner" class="banner session-banner" hidden></p>
+    <section class="decision" aria-label="Call decisions">
+      <article class="card decision-card" id="dte0-decision">
+        <p class="kicker">0DTE call</p>
+        <p class="meta">Loading the last completed bar…</p>
+      </article>
+      <article class="card decision-card" id="dte14-decision">
+        <p class="kicker">2-week call</p>
+        <p class="meta">Loading the last completed bar…</p>
+      </article>
+      <article class="card decision-card" id="regime">
+        <p class="kicker">Regime</p>
+        <p class="meta">Loading ^XSP, VWAP, and VIX…</p>
+      </article>
+    </section>
+    <section class="plans" aria-label="Trade plans">
+      <article class="card" id="plan0">
+        <h2>0DTE trade plan</h2>
+        <p class="meta">Waiting for the last completed bar.</p>
+      </article>
+      <article class="card" id="plan14">
+        <h2>2-week trade plan</h2>
+        <p class="meta">Waiting for the last completed bar.</p>
+      </article>
+    </section>
 
     <div class="strip">
       <section class="card" aria-labelledby="cal-title">
@@ -43,6 +69,7 @@
     <div id="flag"></div>
     <div id="horizons" class="horizons">
       <article class="horizon"><h3>0DTE</h3><p class="meta">Loading…</p></article>
+      <article class="horizon"><h3>2-Week</h3><p class="meta">Loading…</p></article>
       <article class="horizon"><h3>1DTE</h3><p class="meta">Loading…</p></article>
       <article class="horizon"><h3>Weekly</h3><p class="meta">Loading…</p></article>
       <article class="horizon"><h3>Monthly</h3><p class="meta">Loading…</p></article>
@@ -70,6 +97,7 @@
           <span><i class="swatch" style="background:#ff5d73"></i>PDL</span>
           <span><i class="swatch" style="background:#f5b042"></i>Opening range</span>
           <span><i class="swatch" style="background:#8eb4ff"></i>Pivot</span>
+          <span><i class="swatch" style="background:#9fd7c4"></i>Day 1σ</span>
         </p>
         <div class="chart-wrap">
           <canvas id="chart-canvas" aria-label="Candlestick chart of XSP with EMA, VWAP bands, and level lines"></canvas>
@@ -79,7 +107,7 @@
       </section>
       <div class="side">
         <section class="card">
-          <h2>Call checklist</h2>
+          <h2>0DTE call checklist</h2>
           <div id="call"><p class="meta">Waiting for the last completed bar.</p></div>
         </section>
         <section class="card">

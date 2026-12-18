@@ -2,17 +2,26 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   atrWilder,
+  analyze,
+  barSessionClass,
+  callExtension,
+  callStrikeIdea,
   completedRthBars,
   completedWeeks,
+  debitSpreadWidth,
   ema,
   etParts,
   evaluateChecks,
   expectedMove,
   floorPivots,
+  judge0dteCall,
+  judge2WeekCall,
   macd,
   rthEndSec,
   rsiWilder,
   sessionFractionRemaining,
+  sessionWindow,
+  sma,
   swingPoints,
   vwapBands,
 } from "../engine.js";
@@ -188,7 +197,8 @@ test("call GO requires every rule, and RSI above 72 is a veto", () => {
   };
   const go = evaluateChecks("call", base);
   assert.equal(go.go, true);
-  assert.equal(go.passed, 6);
+  assert.equal(go.passed, 7);
+  assert.equal(go.checks.find((c) => c.id === "extension").pass, true);
 
   const chase = evaluateChecks("call", { ...base, rsi: 74, rsiPrev: 70 });
   assert.equal(chase.go, false);
@@ -269,6 +279,340 @@ test("a NO-GO checklist is not described as acceptable", () => {
   assert.equal(failed.go, false);
   const text = failed.checks.map((c) => c.detail).join(" ");
   assert.doesNotMatch(text, /acceptable/i);
+});
+
+test("a doji and a stretched call are rejected", () => {
+  const base = {
+    open: 103.2,
+    high: 104,
+    low: 100,
+    close: 103.35,
+    prev: { o: 101, h: 102, l: 99, c: 100 },
+    prevClose: 100,
+    ema9: 101,
+    ema20: 99,
+    atr: 2,
+    rsi: 60,
+    rsiPrev: 55,
+    macd: 0.4,
+    macdPrev: 0.2,
+    hist: 0.15,
+    histPrev: 0.05,
+    aboveVwap: true,
+    spyClose: 100,
+    vwap: 99,
+    volRatio: 1.4,
+    brokeOutUp: true,
+    brokeOutDown: false,
+    vixDir: "falling",
+    vixChangePct: -2,
+    supports: [99],
+    resistances: [110],
+  };
+  const doji = evaluateChecks("call", base);
+  assert.equal(doji.checks.find((c) => c.id === "trigger").pass, false);
+  assert.match(doji.checks.find((c) => c.id === "trigger").detail, /doji/i);
+
+  const stretched = evaluateChecks("call", {
+    open: 100,
+    high: 104,
+    low: 100,
+    close: 103.5,
+    prev: base.prev,
+    prevClose: 100,
+    ema9: 100,
+    ema20: 99,
+    atr: 2,
+    rsi: 60,
+    rsiPrev: 55,
+    macd: 0.4,
+    macdPrev: 0.2,
+    hist: 0.15,
+    histPrev: 0.05,
+    aboveVwap: true,
+    spyClose: 100,
+    vwap: 99,
+    scaledVwap: 100,
+    volRatio: 1.4,
+    brokeOutUp: true,
+    brokeOutDown: false,
+    vixDir: "flat",
+    vixChangePct: 0,
+    supports: [99],
+    resistances: [110],
+  });
+  assert.equal(stretched.go, false);
+  const extension = stretched.checks.find((c) => c.id === "extension");
+  assert.equal(extension.pass, false);
+  assert.match(extension.detail, /Mean-Reversion Risk/);
+  assert.equal(callExtension({ close: 103.5, ema9: 101, atr: 2 }).extended, false);
+});
+
+function passingChecks(fail = {}) {
+  return ["trigger", "location", "rsi", "macd", "volume", "vix", "extension"].map((id) => ({
+    id,
+    pass: fail[id] !== false,
+    detail: fail[`${id}Detail`] || `${id} ok`,
+  }));
+}
+
+const openPrime = {
+  barClass: "prime",
+  clockId: "prime",
+  marketOpen: true,
+  signalToday: true,
+  fresh: true,
+  releaseBlocked: false,
+  macdStrong: true,
+  volRatio: 1.4,
+  rsi: 60,
+  vix: 16,
+  liveExtended: false,
+  structure: { brokeOrh: true, higherLows: true },
+};
+
+test("0DTE GO survives VIX above 20 and blocks the chase, the 3:30 bar, and a closed market", () => {
+  const go = judge0dteCall({ ...openPrime, checks: passingChecks(), vix: 22.4 });
+  assert.equal(go.verdict, "GO");
+  assert.equal(go.grade, "A+");
+  assert.equal(go.showStrike, true);
+  assert.match(go.warning, /Elevated VIX/);
+  assert.match(go.reason, /ORH breakout/);
+
+  const midday = judge0dteCall({ ...openPrime, barClass: "midday", clockId: "midday", checks: passingChecks() });
+  assert.equal(midday.verdict, "GO");
+  assert.equal(midday.grade, "A");
+
+  const chase = judge0dteCall({ ...openPrime, rsi: 74, checks: passingChecks({ rsi: false, rsiDetail: "RSI 74.0 is above 72. Do not chase." }) });
+  assert.equal(chase.verdict, "NO-GO");
+  assert.equal(chase.showStrike, false);
+  assert.match(chase.reason, /72/);
+
+  const lateBar = judge0dteCall({ ...openPrime, barClass: "hard-no", clockId: "hard-no", checks: passingChecks() });
+  assert.equal(lateBar.verdict, "NO-GO");
+  assert.match(lateBar.reason, /3:30/);
+
+  const closed = judge0dteCall({ ...openPrime, marketOpen: false, clockId: "closed", checks: passingChecks() });
+  assert.equal(closed.verdict, "NO-GO");
+  assert.equal(closed.showStrike, false);
+  assert.match(closed.reason, /Market Closed — Showing Last Completed RTH Bar/);
+
+  const watch = judge0dteCall({ ...openPrime, macdStrong: false, checks: passingChecks() });
+  assert.equal(watch.verdict, "WATCH");
+  assert.equal(watch.conviction, "high");
+  assert.equal(watch.showStrike, true);
+
+  const thin = judge0dteCall({ ...openPrime, volRatio: 0.82, checks: passingChecks() });
+  assert.equal(thin.showStrike, false);
+  assert.match(thin.reason, /drift|1\.10|volume/i);
+});
+
+test("session windows and $1 call strikes stay on the published rules", () => {
+  assert.equal(sessionWindow(et(10, 15)).id, "prime");
+  assert.equal(sessionWindow(et(11, 30)).id, "midday");
+  assert.equal(sessionWindow(et(14, 45)).id, "late");
+  assert.equal(sessionWindow(et(15, 40)).id, "hard-no");
+  assert.equal(sessionWindow(et(16, 10)).id, "closed");
+  assert.match(sessionWindow(et(16, 10)).detail, /Market Closed — Showing Last Completed RTH Bar/);
+  assert.equal(sessionWindow(et(8, 15)).id, "closed");
+  const saturday = Date.UTC(2026, 11, 19, 15, 0, 0) / 1000;
+  assert.equal(sessionWindow(saturday).id, "closed");
+  assert.equal(barSessionClass(et(9, 30)), "prime");
+  assert.equal(barSessionClass(et(13, 30)), "midday");
+  assert.equal(barSessionClass(et(14, 30)), "late");
+  assert.equal(barSessionClass(et(15, 30)), "hard-no");
+
+  const calm = callStrikeIdea(715.42, { expectedMove: 4.1, vix: 16, horizon: "0dte" });
+  assert.equal(calm.label, "$715 Call");
+  assert.equal(calm.spread, null);
+  assert.match(calm.rationale, /715\.42/);
+  assert.match(calm.disclaimer, /not financial advice/i);
+
+  const hot = callStrikeIdea(715.42, { expectedMove: 6.4, vix: 22.4, horizon: "0dte" });
+  assert.equal(hot.label, "$715 Call");
+  assert.equal(hot.spread.label, "$715 / $718 Call Spread");
+  assert.equal(debitSpreadWidth(6, "0dte"), 3);
+  assert.equal(debitSpreadWidth(1, "0dte"), 2);
+  assert.equal(debitSpreadWidth(30, "14d"), 12);
+
+  const itm = callStrikeIdea(715.8, { expectedMove: 4, vix: 15, horizon: "0dte" });
+  assert.equal(itm.strike, 715);
+  assert.equal(itm.relation, "1-strike ITM");
+  assert.equal(callStrikeIdea(715, { vix: 14 }).relation, "ATM");
+});
+
+test("14-day expected move and the 2-week grade use VIX, not a made-up rate", () => {
+  const move = expectedMove(700, 16, 14);
+  const manual = 700 * 0.16 * Math.sqrt(14 / 365);
+  assert.ok(Math.abs(move - manual) < 1e-9);
+  const closes = Array.from({ length: 60 }, (_, i) => 100 + i);
+  const got = sma(closes, 20);
+  assert.equal(got[19], closes.slice(0, 20).reduce((a, b) => a + b, 0) / 20);
+  assert.equal(got[18], null);
+
+  const aligned = {
+    close: 720,
+    ema9: 716,
+    ema20: 710,
+    sma20: 700,
+    sma50: 680,
+    fiveHigh: 722,
+    fiveLow: 690,
+    pdl: 705,
+    pdh: 718,
+    swingLow: 688,
+    rsi: 58,
+    extended: false,
+    vix: 18,
+    marketOpen: true,
+  };
+  const go = judge2WeekCall(aligned);
+  assert.equal(go.verdict, "GO");
+  assert.equal(go.showStrike, true);
+  assert.equal(go.checklist.filter((item) => item.pass).length, 4);
+
+  const hot = judge2WeekCall({ ...aligned, vix: 24, marketOpen: false });
+  assert.equal(hot.verdict, "GO");
+  assert.match(hot.reason, /Next cash open/);
+  assert.match(hot.warning, /debit spread/);
+
+  const chase = judge2WeekCall({ ...aligned, rsi: 74 });
+  assert.equal(chase.verdict, "WATCH");
+  assert.equal(chase.showStrike, false);
+  assert.match(chase.reason, /72/);
+
+  const broken = judge2WeekCall({ ...aligned, close: 680, ema9: 700, ema20: 710, sma20: 700, sma50: 690, fiveLow: 690, pdl: 695 });
+  assert.equal(broken.verdict, "NO-GO");
+  assert.equal(broken.showStrike, false);
+});
+
+function stamp(day, hour, minute) {
+  return Date.UTC(2026, 11, day, hour + 5, minute, 0) / 1000;
+}
+
+function weekdayHours() {
+  const days = [];
+  for (let day = 1; day <= 15; day++) {
+    const wd = new Date(Date.UTC(2026, 11, day)).getUTCDay();
+    if (wd !== 0 && wd !== 6) days.push(day);
+  }
+  return days;
+}
+
+function buildTape({ vix = 16, vixPrev = 16.4 } = {}) {
+  const days = weekdayHours();
+  const hours = [[9, 30], [10, 30], [11, 30], [12, 30], [13, 30], [14, 30], [15, 30]];
+  let price = 708;
+  const xsp1h = [];
+  const spy1h = [];
+  for (const day of days) {
+    for (const [hour, minute] of hours) {
+      const pullback = xsp1h.length % 4 === 0;
+      const open = price;
+      const close = pullback ? price - 0.42 : price + 0.24;
+      const high = Math.max(open, close) + 0.55;
+      const low = Math.min(open, close) - 0.5;
+      const bar = { t: stamp(day, hour, minute), o: open, h: high, l: low, c: close, v: 0 };
+      xsp1h.push(bar);
+      spy1h.push({ ...bar, v: 1_000_000 });
+      price = close;
+    }
+  }
+  const signal = xsp1h.find((bar) => bar.t === stamp(15, 9, 30));
+  signal.o = 710;
+  signal.h = 714;
+  signal.l = 709.6;
+  signal.c = 713.6;
+  const spySignal = spy1h.find((bar) => bar.t === stamp(15, 9, 30));
+  Object.assign(spySignal, { o: 710, h: 714, l: 709.6, c: 713.6, v: 2_400_000 });
+  const prior = xsp1h.filter((bar) => bar.t < signal.t).slice(-2);
+  prior[0].l = 707.2;
+  prior[1].l = 708.4;
+
+  const spy5 = [];
+  const xsp5 = [];
+  let leg = 709.2;
+  for (let minute = 9 * 60 + 30; minute < 10 * 60 + 30; minute += 5) {
+    const hour = Math.floor(minute / 60);
+    const min = minute % 60;
+    const close = minute < 10 * 60 ? leg : 713.4;
+    const bar = { t: stamp(15, hour, min), o: close - 0.2, h: close + 0.15, l: close - 0.35, c: close, v: 80_000 };
+    spy5.push(bar);
+    xsp5.push({ ...bar, v: 0 });
+    if (minute < 10 * 60) leg += 0.18;
+  }
+
+  const daily = [];
+  for (let i = 0; i < 80; i++) {
+    const day = 15 - (79 - i);
+    const close = 690 + i * 0.28;
+    daily.push({ t: stamp(day, 16, 0), o: close - 0.4, h: close + 0.6, l: close - 0.8, c: close, v: 1 });
+  }
+  const vixBars = [];
+  for (let i = 0; i < 40; i++) {
+    vixBars.push({ t: stamp(15 - (39 - i), 16, 0), o: vixPrev, h: vixPrev, l: vixPrev, c: i === 39 ? vix : vixPrev, v: 0 });
+  }
+  const quote = (level) => ({ price: level, changePct: null, bars: [{ t: stamp(14, 16, 0), o: level, h: level, l: level, c: level, v: 0 }] });
+  return {
+    warnings: [],
+    calendar: [],
+    headlines: [],
+    leaders: {},
+    xsp1h: { price: 713.6, bars: xsp1h },
+    spy1h: { price: 713.6, bars: spy1h },
+    xsp5m: { bars: xsp5 },
+    spy5m: { bars: spy5 },
+    xsp1d: { price: 713.6, bars: daily },
+    xsp1w: { bars: [] },
+    spy1d: { price: 713.6, bars: daily },
+    vix1d: { price: vix, bars: vixBars },
+    vix1h: { bars: [
+      { t: stamp(15, 8, 30), o: vixPrev, h: vixPrev, l: vix, c: vix, v: 0 },
+      { t: stamp(15, 9, 30), o: vix, h: vix, l: vix - 0.2, c: vix - 0.2, v: 0 },
+    ] },
+    vix1dQuote: quote(vix),
+    vix9d: quote(vix - 0.8),
+    vix3m: quote(vix + 1.2),
+    vvix: quote(90),
+    vixLevel: vix,
+  };
+}
+
+test("a completed prime-hour breakout is a 0DTE GO with a $1 strike, including when VIX is above 20", () => {
+  const now = stamp(15, 11, 0);
+  const calm = analyze(buildTape({ vix: 16, vixPrev: 16.8 }), now);
+  assert.equal(calm.error, undefined);
+  assert.equal(calm.decision.clock.id, "prime");
+  assert.equal(calm.decision.dte0.verdict, "GO", calm.decision.dte0.reason);
+  assert.equal(calm.decision.dte0.showStrike, true);
+  const nearest = Math.round(calm.headerPrice);
+  const strike = nearest <= calm.headerPrice ? nearest : nearest - 1;
+  assert.equal(calm.plans.dte0.strike.strike, strike);
+  assert.equal(calm.plans.dte0.strike.spread, null);
+  assert.ok(calm.readings.rsi > 50 && calm.readings.rsi <= 68);
+  assert.ok(calm.chart.h1.levels.some((level) => level.label === "+1σ"));
+  const manual = calm.headerPrice * (16 / 100) * Math.sqrt(14 / 365);
+  assert.ok(Math.abs(calm.plans.dte14.move - manual) < 1e-6);
+  assert.match(calm.plans.dte14.formula, /√\(14\/365\)/);
+
+  const hot = analyze(buildTape({ vix: 22.5, vixPrev: 23.4 }), now);
+  assert.equal(hot.decision.dte0.verdict, "GO", hot.decision.dte0.reason);
+  assert.match(hot.decision.dte0.warning, /Elevated VIX/);
+  const width = Math.max(2, Math.min(5, Math.round(hot.plans.dte0.emRemaining * 0.5)));
+  assert.equal(hot.plans.dte0.strike.spread.width, width);
+  assert.match(hot.plans.dte0.strike.disclaimer, /not financial advice/i);
+
+  const closed = analyze(buildTape(), stamp(15, 18, 5));
+  assert.equal(closed.marketOpen, false);
+  assert.match(closed.decision.closedLabel, /Market Closed — Showing Last Completed RTH Bar/);
+  assert.equal(closed.decision.dte0.verdict, "NO-GO");
+  assert.equal(closed.plans.dte0.strike, null);
+  assert.match(closed.decision.dte0.blockers.join(" "), /3:30/);
+
+  const hardNo = analyze(buildTape(), stamp(15, 15, 50));
+  assert.equal(hardNo.decision.clock.id, "hard-no");
+  assert.equal(hardNo.decision.dte0.verdict, "NO-GO");
+  assert.equal(hardNo.plans.dte0.strike, null);
 });
 
 test("the developing week is not a completed swing week", () => {
