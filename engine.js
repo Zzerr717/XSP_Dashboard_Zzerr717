@@ -364,10 +364,31 @@ function taggedReversal(bar, levels, pad, side) {
 }
 
 /**
- * Call rules need every check. Puts mirror them.
+ * Distance above the 9 EMA or session VWAP that means the call is chasing.
+ * 1.50× ATR above the 9 EMA, or 1.75× ATR above VWAP scaled onto ^XSP.
+ * A missing VWAP does not fail the check.
+ */
+export function callExtension(f) {
+  if (!(f.atr > 0) || !Number.isFinite(f.close) || !Number.isFinite(f.ema9)) {
+    return { extended: false, emaDist: null, vwapDist: null, detail: "Extension is unavailable without ATR and the 9 EMA." };
+  }
+  const emaDist = (f.close - f.ema9) / f.atr;
+  const vwapDist = Number.isFinite(f.scaledVwap) ? (f.close - f.scaledVwap) / f.atr : null;
+  const extended = emaDist > 1.5 || (vwapDist != null && vwapDist > 1.75);
+  const emaText = `${emaDist.toFixed(2)}× ATR ${emaDist >= 0 ? "above" : "below"} the 9 EMA`;
+  const vwapText = vwapDist == null ? "VWAP distance not on this bar" : `${vwapDist.toFixed(2)}× ATR vs session VWAP`;
+  const detail = extended
+    ? `Extended / Mean-Reversion Risk. ${emaText}; ${vwapText}. Do not buy the top.`
+    : `Not stretched. ${emaText}; ${vwapText}. The block is 1.50× ATR above the 9 EMA or 1.75× ATR above VWAP.`;
+  return { extended, emaDist, vwapDist, detail };
+}
+
+/**
+ * Call rules need every check. Puts mirror them, without the call anti-chase row.
  * Volume at 1.1× is required on a breakout or breakdown; other triggers
  * still report the ratio and do not fail the volume rule.
  * RSI above 72 (calls) or below 28 (puts) is a hard veto.
+ * A call trigger also rejects a doji, a weak body, and a heavy upper wick.
  */
 export function evaluateChecks(side, f) {
   const bull = f.close > f.open;
@@ -378,6 +399,14 @@ export function evaluateChecks(side, f) {
   const range = f.high - f.low;
   const rangeRatio = f.atr > 0 ? range / f.atr : 0;
   const wide = rangeRatio >= 0.75;
+  const body = Math.abs(f.close - f.open);
+  const upperWick = f.high - Math.max(f.open, f.close);
+  const lowerWick = Math.min(f.open, f.close) - f.low;
+  const bodyShare = range > 0 ? body / range : 0;
+  const upperShare = range > 0 ? upperWick / range : 0;
+  const lowerShare = range > 0 ? lowerWick / range : 0;
+  const doji = range > 0 && bodyShare < 0.25;
+  const weakBody = range > 0 && bodyShare < 0.4;
   const engulf = side === "call" ? bullishEngulfing(f, f.prev) : bearishEngulfing(f, f.prev);
   const reversal = taggedReversal(
     { o: f.open, h: f.high, l: f.low, c: f.close },
@@ -385,26 +414,43 @@ export function evaluateChecks(side, f) {
     f.atr * 0.15,
     side,
   );
-  const locationTrigger =
-    side === "call" ? bull && topPct != null && topPct <= 30 && wide : bear && bottomPct != null && bottomPct <= 30 && wide;
-  const trigger = locationTrigger || engulf || reversal != null;
+  const locationTrigger = side === "call"
+    ? bull && topPct != null && topPct <= 30 && wide && !doji && !weakBody
+    : bear && bottomPct != null && bottomPct <= 30 && wide && !doji && !weakBody;
+  const engulfOk = engulf && bodyShare >= 0.35 && (side === "call" ? upperShare <= 0.35 : lowerShare <= 0.35);
+  const reversalOk = reversal != null && (side === "call" ? bull && upperShare <= 0.35 : bear && lowerShare <= 0.35);
+  const trigger = locationTrigger || engulfOk || reversalOk;
 
   let triggerDetail;
   if (locationTrigger) {
     const where = side === "call" ? `top ${topPct.toFixed(0)}%` : `bottom ${bottomPct.toFixed(0)}%`;
     const strong = (side === "call" ? topPct : bottomPct) <= 25;
     triggerDetail = `${side === "call" ? "Bullish" : "Bearish"} close in the ${where} of a ${range.toFixed(2)} range (${rangeRatio.toFixed(2)}× ATR)${strong ? ". Strong close." : "."}`;
-  } else if (engulf) {
+  } else if (engulfOk) {
     triggerDetail = side === "call" ? "Bullish engulfing of the prior candle." : "Bearish engulfing of the prior candle.";
-  } else if (reversal != null) {
+  } else if (reversalOk) {
     triggerDetail = `${side === "call" ? "Reversal off support" : "Reversal off resistance"} near ${reversal.toFixed(2)}.`;
+  } else if ((side === "call" ? bull : bear) && wide && (doji || weakBody) && (side === "call" ? topPct != null && topPct <= 30 : bottomPct != null && bottomPct <= 30)) {
+    triggerDetail = `Weak body / doji. Body is ${(bodyShare * 100).toFixed(0)}% of the range. Need at least 40% to call it a real close.`;
+  } else if (side === "call" && (engulf || reversal != null) && upperShare > 0.35) {
+    triggerDetail = `Upper wick is ${(upperShare * 100).toFixed(0)}% of the range. Heavy upper-wick rejections are not a call trigger.`;
+  } else if ((side === "call" ? bull : bear) && (side === "call" ? topPct != null && topPct <= 30 : bottomPct != null && bottomPct <= 30) && !wide) {
+    const edge = side === "call"
+      ? (topPct <= 1 ? "at the high" : `in the top ${topPct.toFixed(0)}%`)
+      : (bottomPct <= 1 ? "at the low" : `in the bottom ${bottomPct.toFixed(0)}%`);
+    triggerDetail = `Close is ${edge}, but the range is only ${rangeRatio.toFixed(2)}× ATR. Need at least 0.75× ATR, or an engulfing bar, or a reversal.`;
   } else {
     const where = topPct == null
       ? "the bar has no range"
       : side === "call"
         ? `close is ${topPct.toFixed(0)}% below the high`
         : `close is ${bottomPct.toFixed(0)}% above the low`;
-    triggerDetail = `No trigger. ${where}, range ${rangeRatio.toFixed(2)}× ATR. Need a close in the outer 30% and at least 0.75× ATR, an engulfing bar, or a reversal.`;
+    const wickNote = side === "call" && upperShare > 0.35
+      ? ` Upper wick is ${(upperShare * 100).toFixed(0)}% of the range.`
+      : side === "put" && lowerShare > 0.35
+        ? ` Lower wick is ${(lowerShare * 100).toFixed(0)}% of the range.`
+        : "";
+    triggerDetail = `No trigger. ${where}, range ${rangeRatio.toFixed(2)}× ATR.${wickNote} Need a close in the outer 30% and at least 0.75× ATR, an engulfing bar, or a reversal.`;
   }
 
   const above9 = f.close > f.ema9;
@@ -467,6 +513,10 @@ export function evaluateChecks(side, f) {
     { id: "volume", name: "Volume", pass: volPass, detail: volDetail },
     { id: "vix", name: "VIX", pass: vixPass, detail: vixDetail },
   ];
+  if (side === "call") {
+    const extension = callExtension(f);
+    checks.push({ id: "extension", name: "Anti-chase", pass: !extension.extended, detail: extension.detail });
+  }
   const passed = checks.filter((c) => c.pass).length;
   return {
     go: passed === checks.length,
@@ -476,12 +526,14 @@ export function evaluateChecks(side, f) {
     checks,
     trigger,
     locationTrigger,
-    engulf,
-    reversal,
+    engulf: engulfOk,
+    reversal: reversalOk ? reversal : null,
     breakout,
     topPct,
     bottomPct,
     rangeRatio,
+    bodyShare,
+    upperShare,
   };
 }
 
@@ -559,6 +611,432 @@ function nextWeekday(dateKey) {
 
 function highImpact(events, dateKey) {
   return (events || []).filter((e) => e.country === "USD" && e.impact === "High" && eventDateKey(e.date) === dateKey);
+}
+
+export function sma(values, period) {
+  const out = new Array(values.length).fill(null);
+  if (values.length < period || period <= 0) return out;
+  let sum = 0;
+  for (let i = 0; i < period; i++) sum += values[i];
+  out[period - 1] = sum / period;
+  for (let i = period; i < values.length; i++) {
+    sum += values[i] - values[i - period];
+    out[i] = sum / period;
+  }
+  return out;
+}
+
+/** Hour the signal bar opened in. 9:30 and 10:30 are prime. 15:30 is the hard no. */
+export function barSessionClass(epochSec) {
+  const m = etParts(epochSec).minutes;
+  if (m >= 15 * 60 + 30) return "hard-no";
+  if (m >= 14 * 60 + 30) return "late";
+  if (m >= 11 * 60 + 30) return "midday";
+  if (m >= 9 * 60 + 30) return "prime";
+  return "other";
+}
+
+/** Clock window for the regime strip. Independent of which bar has closed. */
+export function sessionWindow(nowSec) {
+  const p = etParts(nowSec);
+  const weekend = p.weekday === "Sat" || p.weekday === "Sun";
+  if (weekend || p.minutes < 9 * 60 + 30 || p.minutes >= 16 * 60) {
+    const premarket = !weekend && p.minutes >= 4 * 60 && p.minutes < 9 * 60 + 30;
+    return {
+      id: "closed",
+      label: "Market Closed",
+      detail: premarket
+        ? "Pre-market. Market Closed — Showing Last Completed RTH Bar. Cash session opens 9:30 AM ET."
+        : "Market Closed — Showing Last Completed RTH Bar",
+    };
+  }
+  const m = p.minutes;
+  if (m >= 15 * 60 + 30) {
+    return { id: "hard-no", label: "Hard No-0DTE", detail: "3:30–4:00 PM ET. No new 0DTE — theta crush into the close." };
+  }
+  if (m >= 14 * 60 + 30) {
+    return { id: "late", label: "Late-Day Theta Caution", detail: "2:30–3:30 PM ET. A new 0DTE call is not a GO in this window." };
+  }
+  if (m >= 11 * 60 + 30) {
+    return { id: "midday", label: "Midday Selective", detail: "11:30 AM–2:30 PM ET. Clean breakouts only." };
+  }
+  return { id: "prime", label: "Prime Opening / Mid-Morning", detail: "9:30–11:30 AM ET." };
+}
+
+/** Half the 1σ move, in $1 strikes. 0DTE wings stay $2–$5. 14 DTE wings stay $3–$12. */
+export function debitSpreadWidth(expectedMove, horizon) {
+  if (!Number.isFinite(expectedMove) || expectedMove <= 0) return null;
+  const raw = Math.round(expectedMove * 0.5);
+  const cap = horizon === "14d" ? 12 : 5;
+  const floor = horizon === "14d" ? 3 : 2;
+  return Math.max(floor, Math.min(cap, raw));
+}
+
+export const STRIKE_DISCLAIMER =
+  "Informational only, not financial advice. This is a $1 strike level derived from the ^XSP price and the expected move. It is not a quoted option premium, a fill, or a recommendation. Options can expire worthless.";
+
+/**
+ * XSP calls list in $1 strikes. The idea is the nearest strike that is not
+ * out of the money (ATM, or one strike ITM when the nearest dollar is above spot).
+ * A debit spread is added only when VIX is above 20 and the expected move exists.
+ */
+export function callStrikeIdea(price, { expectedMove = null, vix = null, horizon = "0dte" } = {}) {
+  if (!Number.isFinite(price) || price <= 0) return null;
+  const nearest = Math.round(price);
+  const strike = nearest <= price + 1e-9 ? nearest : nearest - 1;
+  const itmPoints = price - strike;
+  let relation = "1-strike ITM";
+  if (itmPoints <= 0.005) relation = "ATM";
+  else if (itmPoints <= 0.5) relation = "ATM / slightly ITM";
+  const width = Number.isFinite(vix) && vix > 20 ? debitSpreadWidth(expectedMove, horizon) : null;
+  const spread = width
+    ? { long: strike, short: strike + width, width, label: `$${strike} / $${strike + width} Call Spread` }
+    : null;
+  const spot = price.toFixed(2);
+  const moneyness = itmPoints <= 0.005
+    ? `^XSP is ${spot}, on the $${strike} strike (ATM).`
+    : `^XSP is ${spot}, so the $${strike} strike is $${itmPoints.toFixed(2)} in the money — higher delta and less theta than the $${strike + 1} call.`;
+  let rationale = `$${strike} Call — ${moneyness}`;
+  if (spread && Number.isFinite(expectedMove)) {
+    rationale = `$${strike} Call, or ${spread.label} — ${moneyness} VIX ${vix.toFixed(1)} is above 20, so the $${width}-wide debit (nearest $1 to half the ±$${expectedMove.toFixed(2)} 1σ) defines the risk.`;
+  } else if (Number.isFinite(vix) && vix > 20) {
+    rationale = `$${strike} Call — ${moneyness} VIX ${vix.toFixed(1)} is above 20. A debit spread is the defined-risk choice, but no short strike is shown without an expected move.`;
+  } else if (Number.isFinite(expectedMove)) {
+    rationale = `$${strike} Call — ${moneyness} 1σ expected move is ±$${expectedMove.toFixed(2)}.`;
+  }
+  return {
+    strike,
+    label: `$${strike} Call`,
+    itmPoints,
+    relation,
+    spread,
+    rationale,
+    disclaimer: STRIKE_DISCLAIMER,
+  };
+}
+
+function uniqueLines(lines) {
+  const out = [];
+  for (const line of lines) {
+    if (!line || out.includes(line)) continue;
+    out.push(line);
+  }
+  return out;
+}
+
+/**
+ * 0DTE call grade. GO needs the full checklist, an expanding or freshly
+ * crossed MACD, volume of at least 1.10×, and a prime or midday bar while
+ * that window is still open. VIX above 20 does not block a clean GO.
+ */
+export function judge0dteCall(ctx) {
+  const map = {};
+  for (const check of ctx.checks || []) map[check.id] = check;
+  const pass = (id) => map[id]?.pass === true;
+  const hard = [];
+  const notes = [];
+
+  if (!ctx.marketOpen) hard.push("Market Closed — Showing Last Completed RTH Bar. No new 0DTE entry.");
+  else if (!ctx.signalToday) hard.push("No completed 1H bar from this session yet. Stand down until the 9:30 ET bar closes at 10:30.");
+  else if (!ctx.fresh) hard.push("That 1H bar is no longer a fresh 0DTE signal.");
+
+  if (ctx.barClass === "hard-no") hard.push("The 3:30 PM ET bar is a hard NO-GO. Theta crush. It is never a 0DTE entry.");
+  else if (ctx.clockId === "hard-no") hard.push("Hard No-0DTE. The clock is 3:30–4:00 PM ET, so a new 0DTE call is off.");
+  else if (ctx.barClass === "late") hard.push("The completed bar is the 2:30 PM hour. That hour is late-day theta, not a 0DTE entry.");
+
+  if (ctx.releaseBlocked) hard.push(ctx.releaseText || "High-impact USD release blocks a new 0DTE call.");
+  if (!pass("trigger")) hard.push(map.trigger?.detail || "Candle quality failed. Weak bodies, dojis, and upper-wick rejections are out.");
+  if (!pass("location")) hard.push(map.location?.detail || "Need ^XSP above the 1H 9 and 20 EMA, and SPY above session VWAP.");
+  if (ctx.rsi > 72) hard.push(map.rsi?.detail || "RSI is above 72. Do not chase.");
+  else if (!pass("rsi")) notes.push(map.rsi?.detail || "RSI is outside the rising 50–68 band.");
+  if (ctx.liveExtended) hard.push("Live ^XSP is stretched above the 1H 9 EMA. Extended / Mean-Reversion Risk. Do not buy the top.");
+  else if (!pass("extension")) hard.push(map.extension?.detail || "Extended / Mean-Reversion Risk.");
+  if (!pass("vix")) hard.push(map.vix?.detail || "VIX is rising. 0DTE calls want flat or falling VIX.");
+  if (!pass("macd")) hard.push(map.macd?.detail || "MACD is not constructive.");
+  if (!pass("volume")) {
+    if (ctx.volRatio >= 1) notes.push(map.volume?.detail || "Breakout volume is short of 1.10×.");
+    else hard.push(map.volume?.detail || "Breakout volume is below the prior 20-bar average.");
+  }
+
+  const structureBits = [];
+  const structure = ctx.structure || {};
+  if (structure.brokeOrh) structureBits.push("ORH breakout");
+  else if (structure.holdingOrh) structureBits.push("holding above ORH");
+  if (structure.reclaimedPdh) structureBits.push("PDH reclaim");
+  else if (structure.holdingPdh) structureBits.push("holding PDH");
+  if (structure.higherLows) structureBits.push("higher lows");
+  const structureText = structureBits.length ? ` Structure: ${structureBits.join(", ")}.` : "";
+  const vixHot = Number.isFinite(ctx.vix) && ctx.vix > 20;
+  const warning = vixHot
+    ? `Elevated VIX (${ctx.vix.toFixed(1)} > 20). Smaller size, quicker profit-taking, consider a call debit spread.`
+    : null;
+  const vixSentence = warning ? ` ${warning}` : "";
+
+  const aligned = pass("trigger") && pass("location") && pass("rsi") && pass("extension") && pass("vix") && pass("macd") && !ctx.liveExtended;
+  const clockTradable = ctx.clockId === "prime" || ctx.clockId === "midday";
+  const timingGo = ctx.marketOpen && ctx.signalToday && ctx.fresh && !ctx.releaseBlocked
+    && clockTradable
+    && (ctx.barClass === "prime" || ctx.barClass === "midday");
+  const clockCaution = ctx.marketOpen && ctx.signalToday && ctx.fresh && !ctx.releaseBlocked
+    && ctx.clockId === "late"
+    && ctx.barClass === "midday"
+    && ctx.barClass !== "hard-no";
+  const volumeOk = ctx.volRatio >= 1.1;
+
+  const pack = (fields) => ({
+    blockers: fields.verdict === "GO" ? [] : uniqueLines([...(fields.blockers || hard), ...notes]),
+    notes,
+    warning: fields.verdict === "NO-GO" ? null : warning,
+    ...fields,
+  });
+
+  if (hard.length) {
+    return pack({
+      verdict: "NO-GO",
+      grade: "NO-GO",
+      label: "NO-GO",
+      conviction: "none",
+      showStrike: false,
+      reason: hard[0],
+      blockers: hard,
+    });
+  }
+
+  if (timingGo && aligned && ctx.macdStrong && volumeOk) {
+    const prime = ctx.barClass === "prime";
+    return pack({
+      verdict: "GO",
+      grade: prime ? "A+" : "A",
+      label: "HIGH-PROBABILITY GO",
+      conviction: "high",
+      showStrike: true,
+      reason: `Grade ${prime ? "A+" : "A"} high-conviction. Bullish 1H close, ^XSP above the 9 and 20 EMA, SPY above VWAP, RSI in the buy zone, MACD expanding or freshly crossed, volume at least 1.10×. ${prime ? "Prime window, 9:30–11:30 AM ET." : "Midday selective window, through the 2:30 PM ET close."}${structureText}${vixSentence}`,
+    });
+  }
+
+  const directional = pass("trigger") && pass("location") && pass("rsi") && pass("extension") && pass("vix") && !ctx.liveExtended;
+  const macdSoft = pass("macd") && !ctx.macdStrong;
+  const volumeSoft = !pass("volume") && ctx.volRatio >= 1 && ctx.volRatio < 1.1;
+  const opened = ctx.marketOpen && ctx.signalToday && ctx.fresh && !ctx.releaseBlocked && ctx.clockId !== "hard-no" && ctx.barClass !== "hard-no" && ctx.barClass !== "late";
+
+  if (clockCaution && aligned && ctx.macdStrong && volumeOk) {
+    return pack({
+      verdict: "WATCH",
+      grade: "B",
+      label: "WATCH",
+      conviction: "high",
+      showStrike: true,
+      reason: `Grade B watch. The 1:30–2:30 PM ET bar met the call rules, but the clock is in Late-Day Theta Caution (2:30–3:30 PM ET). Not a GO.${structureText}${vixSentence}`,
+      blockers: ["Late-day theta caution. Act on the 1:30–2:30 bar only if you are taking that close now. The 3:30 bar is a hard no."],
+    });
+  }
+
+  if (opened && clockTradable && directional && macdSoft && volumeOk) {
+    return pack({
+      verdict: "WATCH",
+      grade: "B",
+      label: "WATCH",
+      conviction: "high",
+      showStrike: true,
+      reason: `Grade B watch. Trend, candle, RSI, and volume line up, but MACD is not expanding and there is no fresh bullish cross.${structureText}${vixSentence}`,
+      blockers: ["MACD is constructive, but the histogram is not expanding and there is no fresh bullish cross."],
+    });
+  }
+
+  if (opened && clockTradable && directional && ctx.macdStrong && volumeSoft) {
+    return pack({
+      verdict: "WATCH",
+      grade: "B",
+      label: "WATCH",
+      conviction: "high",
+      showStrike: true,
+      reason: `Grade B watch. The breakout has the trend and the candle, but volume is ${ctx.volRatio.toFixed(2)}×, short of 1.10×.${structureText}${vixSentence}`,
+      blockers: [`Volume is ${ctx.volRatio.toFixed(2)}× the prior 20-bar average, short of the 1.10× breakout rule.`],
+    });
+  }
+
+  if (opened && clockTradable && aligned && !volumeOk) {
+    return pack({
+      verdict: "WATCH",
+      grade: "B",
+      label: "WATCH",
+      conviction: "low",
+      showStrike: false,
+      reason: `Low-volume drift. Volume is ${ctx.volRatio.toFixed(2)}×, under 1.10×, and this bar is not a confirmed breakout. Not a 0DTE call.`,
+      blockers: [`Volume is ${ctx.volRatio.toFixed(2)}×. Reject the low-volume drift.`],
+    });
+  }
+
+  if (opened && clockTradable && pass("trigger") && pass("location") && pass("extension") && pass("vix") && !pass("rsi") && ctx.rsi <= 72) {
+    return pack({
+      verdict: "WATCH",
+      grade: "B",
+      label: "WATCH",
+      conviction: "low",
+      showStrike: false,
+      reason: notes[0] || "RSI is outside the buy zone. Watch only.",
+      blockers: notes.length ? notes : ["RSI is outside the rising 50–68 band."],
+    });
+  }
+
+  const why = notes[0] || "Stand down. The strict 0DTE call rules are not all in.";
+  return pack({
+    verdict: "NO-GO",
+    grade: "NO-GO",
+    label: "NO-GO",
+    conviction: "none",
+    showStrike: false,
+    reason: why,
+    blockers: notes.length ? notes : [why],
+  });
+}
+
+/**
+ * 14 DTE call grade from the 1H EMA stack plus completed daily structure.
+ * VIX above 20 changes the expression to a debit spread. It does not hide the trend.
+ */
+export function judge2WeekCall(ctx) {
+  const above9 = ctx.close > ctx.ema9;
+  const above20 = ctx.close > ctx.ema20;
+  const aligned = above9 && above20 && ctx.ema9 > ctx.ema20;
+  const reclaim = above9 && above20 && !(ctx.ema9 > ctx.ema20);
+  const have20 = Number.isFinite(ctx.sma20);
+  const have50 = Number.isFinite(ctx.sma50);
+  const aboveSma20 = have20 && ctx.close > ctx.sma20;
+  const aboveSma50 = have50 && ctx.close > ctx.sma50;
+  const lostDaily = (ctx.fiveLow != null && ctx.close < ctx.fiveLow)
+    || (ctx.pdl != null && ctx.close < ctx.pdl)
+    || (ctx.swingLow != null && ctx.close < ctx.swingLow);
+  const extended = ctx.extended === true || ctx.rsi > 72;
+  const heldBits = [
+    ctx.pdl != null ? `PDL ${ctx.pdl.toFixed(2)}` : null,
+    ctx.fiveLow != null ? `5-day low ${ctx.fiveLow.toFixed(2)}` : null,
+    ctx.swingLow != null ? `swing low ${ctx.swingLow.toFixed(2)}` : null,
+  ].filter(Boolean);
+  const momentumDetail = ctx.rsi > 72
+    ? `RSI ${ctx.rsi.toFixed(1)} is above 72. Extended / Mean-Reversion Risk — wait for a pullback to the 9 or 20 EMA.`
+    : ctx.extended
+      ? "Extended / Mean-Reversion Risk versus the 1H 9 EMA. Do not chase the 2-week call."
+      : ctx.rsi > 68
+        ? `RSI ${ctx.rsi.toFixed(1)} is elevated, between 68 and 72. The trend can stay, but this is not a fresh add.`
+        : ctx.rsi < 45
+          ? `RSI ${ctx.rsi.toFixed(1)} is below 45. Not a confirmed 2-week upswing yet.`
+          : `RSI ${ctx.rsi.toFixed(1)} is inside 45–68, and price is not stretched past 1.50× ATR above the 9 EMA.`;
+  const checklist = [
+    {
+      id: "ema",
+      name: "1H 9 / 20 EMA",
+      pass: aligned,
+      detail: aligned
+        ? `^XSP ${ctx.close.toFixed(2)} is above the 9 EMA (${ctx.ema9.toFixed(2)}), and the 9 is above the 20 (${ctx.ema20.toFixed(2)}).`
+        : reclaim
+          ? `Close is back above both EMAs, but the 9 (${ctx.ema9.toFixed(2)}) is not above the 20 (${ctx.ema20.toFixed(2)}) yet.`
+          : `Need the close above the 9 and the 20, with the 9 above the 20. Close ${ctx.close.toFixed(2)}, 9 EMA ${ctx.ema9.toFixed(2)}, 20 EMA ${ctx.ema20.toFixed(2)}.`,
+    },
+    {
+      id: "daily",
+      name: "Daily 20 / 50 SMA",
+      pass: aboveSma20 && aboveSma50,
+      detail: !have20 || !have50
+        ? "20D or 50D SMA is unavailable, so the daily trend cannot confirm a GO."
+        : `Price is ${aboveSma20 ? "above" : "below"} the 20D SMA at ${ctx.sma20.toFixed(2)} and ${aboveSma50 ? "above" : "below"} the 50D SMA at ${ctx.sma50.toFixed(2)}. 5-day high ${ctx.fiveHigh != null ? ctx.fiveHigh.toFixed(2) : "—"}, 5-day low ${ctx.fiveLow != null ? ctx.fiveLow.toFixed(2) : "—"}.`,
+    },
+    {
+      id: "structure",
+      name: "Daily structure",
+      pass: !lostDaily,
+      detail: lostDaily
+        ? "Price lost the 5-day low, the prior-day low, or the last daily swing low."
+        : `Holding above ${heldBits.join(", ") || "the available daily supports"}.`,
+    },
+    {
+      id: "momentum",
+      name: "RSI and extension",
+      pass: !extended && ctx.rsi >= 45 && ctx.rsi <= 68,
+      detail: momentumDetail,
+    },
+  ];
+  const regimeDetail = !Number.isFinite(ctx.vix)
+    ? "VIX is unavailable, so there is no long-call versus spread guidance."
+    : ctx.vix > 20
+      ? `VIX ${ctx.vix.toFixed(1)} is above 20. Prefer a call debit spread over a naked long call.`
+      : `VIX ${ctx.vix.toFixed(1)} is at or below 20. A long call is the simpler expression. A spread still caps the debit.`;
+  const warning = Number.isFinite(ctx.vix) && ctx.vix > 20 ? regimeDetail : null;
+  const momentumOk = !extended && ctx.rsi >= 45 && ctx.rsi <= 68;
+  const dailyOk = aboveSma20 && aboveSma50;
+  const dailyPartial = aboveSma20 && !aboveSma50;
+
+  let verdict = "NO-GO";
+  let conviction = "none";
+  let showStrike = false;
+  let reason = "Stand down on the 2-week call.";
+
+  if (aligned && dailyOk && !lostDaily && momentumOk) {
+    verdict = "GO";
+    conviction = "high";
+    showStrike = true;
+    reason = `2-week GO. The 1H 9/20 EMAs are stacked up, price is above the 20D and 50D SMAs, and RSI ${ctx.rsi.toFixed(1)} is not extended. ${regimeDetail}`;
+  } else if ((aligned || reclaim) && (dailyOk || dailyPartial) && !lostDaily && !extended && ctx.rsi <= 72) {
+    const high = aligned && aboveSma20 && ctx.rsi >= 45 && ctx.rsi <= 68;
+    verdict = "WATCH";
+    conviction = high ? "high" : "low";
+    showStrike = high;
+    const gap = !aligned
+      ? "The 9 EMA has not crossed above the 20 yet."
+      : !have50 || !aboveSma50
+        ? "Daily price is above the 20D SMA and still under the 50D SMA."
+        : momentumDetail;
+    reason = `2-week WATCH. ${gap} ${regimeDetail}`;
+  } else if ((!have20 || !have50) && (aligned || reclaim) && !lostDaily && !extended) {
+    verdict = "WATCH";
+    conviction = "low";
+    showStrike = false;
+    reason = "2-week WATCH. The 20D or 50D SMA is missing, so this cannot be a GO.";
+  } else if (extended && (aligned || aboveSma20 || reclaim)) {
+    verdict = "WATCH";
+    conviction = "low";
+    showStrike = false;
+    reason = `2-week WATCH only. ${momentumDetail}`;
+  } else if (!above20 && !aboveSma20) {
+    reason = "2-week NO-GO. ^XSP is under the 1H 20 EMA and under the 20D SMA.";
+  } else if (lostDaily) {
+    reason = "2-week NO-GO. Daily structure broke through the 5-day low, prior-day low, or swing low.";
+  } else {
+    const miss = checklist.find((item) => !item.pass);
+    reason = miss ? `2-week NO-GO. ${miss.detail}` : reason;
+  }
+
+  if (!ctx.marketOpen && (verdict === "GO" || verdict === "WATCH")) reason = `Next cash open. ${reason}`;
+
+  const blockers = verdict === "GO"
+    ? []
+    : uniqueLines([
+      ...checklist.filter((item) => !item.pass).map((item) => item.detail),
+    ]);
+
+  return {
+    verdict,
+    grade: verdict === "GO" ? "A" : verdict === "WATCH" ? "B" : "NO-GO",
+    label: verdict,
+    conviction,
+    showStrike,
+    reason,
+    blockers,
+    checklist,
+    regimeDetail,
+    warning: verdict === "NO-GO" ? null : warning,
+  };
+}
+
+function pricedLevel(label, value) {
+  return Number.isFinite(value) ? { label, price: value } : null;
+}
+
+function levelsAbove(price, items) {
+  return items
+    .map((item) => (Array.isArray(item) ? pricedLevel(item[0], item[1]) : item))
+    .filter((item) => item && item.price > price + 0.05)
+    .sort((a, b) => a.price - b.price);
 }
 
 export function analyze(raw, nowSec = Math.floor(Date.now() / 1000)) {
@@ -707,6 +1185,7 @@ export function analyze(raw, nowSec = Math.floor(Date.now() / 1000)) {
     aboveVwap: spySignal.c > vwapNow,
     spyClose: spySignal.c,
     vwap: vwapNow,
+    scaledVwap,
     volRatio,
     brokeOutUp,
     brokeOutDown,
@@ -760,27 +1239,58 @@ export function analyze(raw, nowSec = Math.floor(Date.now() / 1000)) {
   };
   const highConvictionCall = call.go && call.breakout && features.volRatio >= 1.1 && vixDir === "falling" && morningMidday && !is1530;
   const highConvictionPut = put.go && put.breakout && features.volRatio >= 1.1 && vixDir === "rising" && morningMidday && !is1530;
-  if (is1530) {
-    dte0.reason = "The 3:30 PM bar is never a 0DTE entry.";
-  } else if (blockToday) {
-    dte0.reason = `Blocked. High-impact USD: ${impactSession[0].title}.`;
-    dte0.flag = "release";
-  } else if (!morningMidday || fraction === 0) {
-    dte0.reason = fraction === 0 ? "Session is closed. 0DTE is finished for this bar." : "0DTE is only for a morning or midday breakout.";
-  } else if (highConvictionCall) {
+  const orh = or30?.high ?? or15?.high ?? null;
+  const structure = {
+    brokeOrh: orh != null && signal.c > orh && prevBar.c <= orh,
+    holdingOrh: orh != null && signal.c > orh && prevBar.c > orh,
+    reclaimedPdh: !!(previousDay && signal.c > previousDay.h && prevBar.c <= previousDay.h),
+    holdingPdh: !!(previousDay && signal.c > previousDay.h && prevBar.c > previousDay.h),
+    higherLows: signal.l > prevBar.l && prevBar.l > xsp1h[i - 2].l,
+  };
+  const clock = sessionWindow(nowSec);
+  const barClass = barSessionClass(signal.t);
+  const signalToday = sessionDate === todayKey;
+  const fresh = nowSec - signalEnd <= 70 * 60;
+  const barExtended = call.checks.some((item) => item.id === "extension" && item.pass === false);
+  const liveExtended = cashOpen && !barExtended && atrNow > 0 && (headerPrice - ema9Now) / atrNow > 1.5;
+  const macdStrong = (histNow > 0 && histNow > histPrev) || (histNow > 0 && histPrev <= 0);
+  const dte0Judge = judge0dteCall({
+    checks: call.checks,
+    barClass,
+    clockId: clock.id,
+    marketOpen: cashOpen,
+    signalToday,
+    fresh,
+    releaseBlocked: blockToday,
+    releaseText: blockToday ? `Blocked. High-impact USD: ${impactSession[0].title}.` : "",
+    macdStrong,
+    volRatio,
+    rsi: rsiNow,
+    vix: vixLevel,
+    liveExtended,
+    structure,
+  });
+  dte0.reason = dte0Judge.reason;
+  dte0.verdict = dte0Judge.label;
+  dte0.grade = dte0Judge.grade;
+  if (dte0Judge.verdict === "GO") {
     dte0.bias = "call";
-    dte0.reason = "High-conviction breakout: strong volume, falling VIX, and full call confluence.";
     dte0.invalidation = signal.l;
-  } else if (highConvictionPut) {
+    if (dte0Judge.warning) dte0.flag = "vix";
+  } else if (dte0Judge.verdict === "WATCH") {
+    dte0.bias = "watch";
+  } else if (highConvictionPut && cashOpen && signalToday && barClass !== "hard-no" && clock.id !== "hard-no") {
     dte0.bias = "put";
-    dte0.reason = "High-conviction breakdown: strong volume, rising VIX, and full put confluence.";
+    dte0.verdict = "NO-GO";
+    dte0.reason = "Put checklist is complete on this bar. Call buying stays NO-GO.";
     dte0.invalidation = signal.h;
   } else {
-    dte0.reason = "0DTE stays off without a high-conviction morning or midday breakout, strong volume, and a VIX tailwind.";
+    dte0.bias = "neutral";
   }
+  if (blockToday) dte0.flag = "release";
   if (impactNext.length && fraction === 0) {
     dte0.flag = "release";
-    dte0.reason += ` Next session has ${impactNext[0].title}.`;
+    if (!dte0.reason.includes(impactNext[0].title)) dte0.reason += ` Next session has ${impactNext[0].title}.`;
   }
 
   const dte1Move = dayMove(vix1d);
@@ -979,6 +1489,143 @@ export function analyze(raw, nowSec = Math.floor(Date.now() / 1000)) {
     ratio,
   };
 
+  const dailyCloses = daily.map((b) => b.c);
+  const sma20 = sma(dailyCloses, 20).at(-1);
+  const sma50 = sma(dailyCloses, 50).at(-1);
+  const last5 = daily.slice(-5);
+  const fiveHigh = last5.length ? Math.max(...last5.map((b) => b.h)) : null;
+  const fiveLow = last5.length ? Math.min(...last5.map((b) => b.l)) : null;
+  const extensionNow = callExtension({ close: signal.c, ema9: ema9Now, atr: atrNow, scaledVwap });
+  const dte14Judge = judge2WeekCall({
+    close: signal.c,
+    ema9: ema9Now,
+    ema20: ema20Now,
+    sma20,
+    sma50,
+    fiveHigh,
+    fiveLow,
+    pdl: previousDay?.l ?? null,
+    pdh: previousDay?.h ?? null,
+    swingLow: swingLow?.price ?? null,
+    rsi: rsiNow,
+    extended: extensionNow.extended,
+    vix: vixLevel,
+    marketOpen: cashOpen,
+  });
+  const move14 = expectedMove(priceForMove, vixLevel, 14);
+  const move14vix9 = expectedMove(priceForMove, vix9d, 14);
+  const pct14 = move14 != null && priceForMove ? (move14 / priceForMove) * 100 : null;
+  const formula14 = move14 != null && Number.isFinite(vixLevel)
+    ? `${priceForMove.toFixed(2)} × (${vixLevel.toFixed(2)} / 100) × √(14/365) = ±${move14.toFixed(2)} (${pct14.toFixed(2)}%)`
+    : "2-week expected move needs a ^XSP price and ^VIX.";
+  const structural14 = [ema20Now, swingLow?.price, previousDay?.l].filter((n) => Number.isFinite(n) && n < priceForMove - 0.25);
+  const support14 = [ema20Now, swingLow?.price, previousDay?.l, sma20].filter((n) => Number.isFinite(n) && n < priceForMove);
+  const invalid14 = structural14.length ? Math.max(...structural14) : support14.length ? Math.max(...support14) : signal.l;
+  const twoWeek = {
+    id: "14dte",
+    title: "2-Week",
+    window: "10–16 DTE",
+    bias: dte14Judge.verdict === "GO" ? "call" : dte14Judge.verdict === "WATCH" ? "watch" : "neutral",
+    verdict: dte14Judge.label,
+    dte: "~14 DTE",
+    reason: dte14Judge.reason,
+    invalidation: invalid14,
+    em: rangeAround(move14),
+    emNote: "^VIX × √(14/365)",
+    atrMove: atrNow * Math.sqrt(14 * 7),
+    atrNote: "ATR × √98, about 14 sessions of hours",
+    flag: dte14Judge.warning ? "vix" : null,
+    formula: formula14,
+  };
+  if (dte14Judge.verdict === "NO-GO" && signal.c < ema9Now && ema9Now < ema20Now && rsiNow >= 28) {
+    twoWeek.bias = "put";
+    twoWeek.reason = `${dte14Judge.reason} Put context: the 1H trend is down under the 9 and 20 EMA.`;
+  }
+
+  const fullDayVix1d = dayMove(vix1d);
+  const fullDayVix = dayMove(vixLevel);
+  const fullDayVix9 = dayMove(vix9d);
+  const strikeMove0 = dte0Move ?? fullDayVix1d ?? fullDayVix;
+  const strike0 = dte0Judge.showStrike
+    ? callStrikeIdea(priceForMove, { expectedMove: strikeMove0, vix: vixLevel, horizon: "0dte" })
+    : null;
+  const strike14 = dte14Judge.showStrike
+    ? callStrikeIdea(priceForMove, { expectedMove: move14, vix: vixLevel, horizon: "14d" })
+    : null;
+  const round5 = Math.ceil((priceForMove + 0.01) / 5) * 5;
+  const targets0 = levelsAbove(priceForMove, [
+    ["ORH", orh],
+    ["PDH", previousDay?.h],
+    ["0.5× session 1σ", strikeMove0 != null ? priceForMove + strikeMove0 * 0.5 : null],
+    ["1× session 1σ", strikeMove0 != null ? priceForMove + strikeMove0 : null],
+    ["R1", pivots?.r1],
+    ["Next $5", round5],
+  ]);
+  const targets14 = levelsAbove(priceForMove, [
+    ["5-day high", fiveHigh],
+    ["PDH", previousDay?.h],
+    ["0.5× 14-day 1σ", move14 != null ? priceForMove + move14 * 0.5 : null],
+    ["1× 14-day 1σ", move14 != null ? priceForMove + move14 : null],
+    ["Next $5", round5],
+  ]);
+  const invalidation0 = [
+    pricedLevel("Signal bar low", signal.l),
+    pricedLevel("VWAP on XSP", scaledVwap),
+    pricedLevel("1H 9 EMA", ema9Now),
+    pricedLevel("1H 20 EMA", ema20Now),
+  ].filter((item) => item && item.price <= priceForMove + 0.02);
+  const overhead0 = levelsAbove(priceForMove, [
+    ["ORH", orh],
+    ["PDH", previousDay?.h],
+    ["R1", pivots?.r1],
+    ["Swing high", swingHigh?.price],
+  ]);
+  const nearest0 = overhead0[0] || null;
+  const emDay = fullDayVix1d ?? fullDayVix;
+  const plan0 = {
+    horizon: "0DTE",
+    judge: dte0Judge,
+    strike: strike0,
+    emRemaining: dte0Move,
+    emDay: fullDayVix1d,
+    emDayVix: fullDayVix,
+    emDayVix9: fullDayVix9,
+    fraction,
+    emNote: fraction > 0
+      ? `Remaining-session 1σ is ^XSP × (^VIX1D / 100) × √(${fraction.toFixed(3)}), the fraction of the 6.5h cash session still open.`
+      : "Cash session is closed. The reference 1σ is ^XSP × (^VIX1D / 100) × √(1/365).",
+    room: nearest0 ? nearest0.price - priceForMove : null,
+    roomLabel: nearest0 ? nearest0.label : null,
+    invalidation: invalidation0,
+    targets: targets0,
+    zone: strike0
+      ? `${strike0.relation} $${strike0.strike} call. The $${strike0.strike + 1} call is the first OTM strike and is not the idea.`
+      : "No strike while this is not a GO or a high-conviction watch.",
+  };
+  const plan14 = {
+    horizon: "14 DTE",
+    judge: dte14Judge,
+    strike: strike14,
+    move: move14,
+    moveVix9: move14vix9,
+    pct: pct14,
+    formula: formula14,
+    upper: move14 != null ? priceForMove + move14 : null,
+    lower: move14 != null ? priceForMove - move14 : null,
+    invalidation: invalid14,
+    targets: targets14,
+    sma20,
+    sma50,
+    fiveHigh,
+    fiveLow,
+    pdh: previousDay?.h ?? null,
+    pdl: previousDay?.l ?? null,
+    zone: strike14
+      ? `${strike14.relation} $${strike14.strike} call. A spread, when VIX is above 20, sells the wing near half of the 14-day 1σ.`
+      : "No strike while the 2-week call is not a GO or a high-conviction watch.",
+    regimeDetail: dte14Judge.regimeDetail,
+  };
+
   const chart = buildCharts({
     xsp1h,
     spy1h,
@@ -988,7 +1635,14 @@ export function analyze(raw, nowSec = Math.floor(Date.now() / 1000)) {
     ema20,
     sessionDate,
     band,
-    levels: chartLevels({ previousDay, or15, or30, pivots }),
+    levels: chartLevels({
+      previousDay,
+      or15,
+      or30,
+      pivots,
+      emHigh: emDay != null ? priceForMove + emDay : null,
+      emLow: emDay != null ? priceForMove - emDay : null,
+    }),
     ratio,
   });
 
@@ -1003,7 +1657,17 @@ export function analyze(raw, nowSec = Math.floor(Date.now() / 1000)) {
     readings,
     call,
     put,
-    horizons: [dte0, dte1, weeklyCard, monthCard],
+    horizons: [dte0, twoWeek, dte1, weeklyCard, monthCard],
+    decision: {
+      clock,
+      barClass,
+      signalToday,
+      closedLabel: cashOpen ? null : clock.detail,
+      dte0: dte0Judge,
+      dte14: dte14Judge,
+    },
+    plans: { dte0: plan0, dte14: plan14 },
+    daily: { sma20, sma50, fiveHigh, fiveLow },
     levels: {
       previousDay,
       premarket: pm,
@@ -1083,7 +1747,7 @@ export const MEGAS = [
   ["TSLA", "Tesla"],
 ];
 
-function chartLevels({ previousDay, or15, or30, pivots }) {
+function chartLevels({ previousDay, or15, or30, pivots, emHigh, emLow }) {
   const levels = [];
   if (previousDay) {
     levels.push({ price: previousDay.h, label: "PDH", color: "#3dd68c" });
@@ -1098,6 +1762,10 @@ function chartLevels({ previousDay, or15, or30, pivots }) {
     levels.push({ price: or30.low, label: "OR30", color: "#f0d090" });
   }
   if (pivots) levels.push({ price: pivots.p, label: "P", color: "#8eb4ff" });
+  if (Number.isFinite(emHigh) && Number.isFinite(emLow) && emHigh > emLow) {
+    levels.push({ price: emHigh, label: "+1σ", color: "#9fd7c4" });
+    levels.push({ price: emLow, label: "−1σ", color: "#9fd7c4" });
+  }
   return levels;
 }
 
