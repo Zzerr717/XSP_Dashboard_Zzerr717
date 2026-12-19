@@ -14,7 +14,7 @@ A **call checklist is GO only when every rule passes** on the last completed 1H 
 
 - Bullish close in the top 30% of its range (top 25% is marked strong), with range at least 0.75× the 1H ATR(14), or a bullish engulfing bar, or a reversal off support. A doji or a body under 40% of the range is rejected, and so is a heavy upper wick.
 - SPY above its session VWAP, and ^XSP above the 1H 9 EMA while holding or reclaiming the 1H 20 EMA.
-- Wilder RSI(14) rising inside 50–68, or curling up from below 40. Above 72 is a veto.
+- Wilder RSI(14) rising inside 50–68, or curling up from below 40. Above 72 is a veto, unless the 0DTE Trend-Day Breakout Exception is fully gated.
 - Constructive MACD (12, 26, 9): histogram above zero, or both the line and the histogram rising.
 - On a breakout, SPY 1H volume at least 1.1× its prior 20-bar average. Other triggers report volume and do not fail this row.
 - ^VIX flat to falling on the day. A VIX reading above 20 does **not** by itself fail this row.
@@ -31,11 +31,14 @@ The checklist is necessary. The **0DTE verdict** is stricter:
 | HIGH-PROBABILITY GO, Grade A+ | Every call rule, MACD histogram expanding or a fresh cross above zero, volume at least 1.10×, and the signal bar opened at 9:30 or 10:30 ET while the cash session is still open. |
 | HIGH-PROBABILITY GO, Grade A | The same rules on a bar that opened at 11:30, 12:30, or 1:30 ET (the midday window, through the 2:30 close). |
 | WATCH, Grade B | The directional rules pass and one soft item is open: MACD is positive but not expanding, or breakout volume is at least 1.00× and under 1.10×. A full 1:30–2:30 bar read after 2:30 PM ET is also a watch, because that clock is late-day theta caution. |
-| NO-GO | Anything else. Hard blocks: market closed, the opening bar still forming, RSI above 72, the extension block, a rising VIX, a 2:30 PM hour bar, the 3:30–4:00 PM ET window, and a high-impact USD release. |
+| NO-GO | Anything else. Hard blocks: market closed, the opening bar still forming, RSI above 72, the extension block, a rising VIX, a 2:30 PM hour bar, the 3:30–4:00 PM ET window, and a high-impact USD release. RSI above 76 is always a hard NO-GO. |
+| TREND-DAY BREAKOUT EXCEPTION · ELEVATED RSI | A narrow 0DTE override of only the RSI 72–76 ceiling and the extension block. Every gate must pass: completed 9:30 or 10:30 ET bar, RSI 72.0–76.0, close above PDH or ORH with at least ~0.50× ATR of room under the next daily resistance, bullish full-body close in the top 20% with at least 1.00× ATR range, ^XSP above the 1H 9 and 20 EMA, SPY above VWAP, SPY volume at least 1.50×, ^VIX strictly below 20 and falling on the bar, and an expanding MACD histogram. If any gate fails, the conservative NO-GO stays. |
 
 VIX above 20 does not hide a clean GO. The plan adds **Elevated VIX (>20)** and, when the verdict is GO or a high-conviction watch, a debit-spread alternative. The wing width is the nearest $1 to half the 1σ move, held between $2 and $5.
 
 The primary strike is the nearest **$1** XSP strike that is not out of the money (ATM, or one strike in the money when the nearest dollar is above the price). It is a strike level, not a premium. The chain is not available, so no price, delta, or win rate is shown. The line under it says the idea is informational and not advice.
+
+When 0DTE is GO or a high-conviction watch with a strike, the plan also prints a **$150–$200 Profit-Take Zone** for 1 ATM / 1-strike-ITM contract. That line is an informational delta-based estimate tied to an approximate ^XSP move of +$2.50 to +$3.50 above entry, or a nearby resistance magnet. It is not a guaranteed fill.
 
 Session clock, separate from the signal bar:
 
@@ -87,7 +90,7 @@ Options flow (put/call, open interest, max pain, walls, gamma, true IV rank) and
 
 Outside 9:30–16:00 ET on weekdays the page loads once and does not poll. During the session it refreshes about every 60 seconds, and about every 10 minutes if the session has not produced a bar (a holiday). A hidden tab does not refresh. Score history is kept in this browser only.
 
-`node --test test/engine.test.mjs test/worker.test.mjs` covers the math, the 16:00 bar filter, the GO / NO-GO rules, the 0DTE and 14 DTE grades, the session windows, and the $1 strike. `node test/spotcheck.mjs` and `python3 test/reference_check.py` recompute the live bar independently and should agree.
+`node --test test/engine.test.mjs test/worker.test.mjs` covers the math, the 16:00 bar filter, the GO / NO-GO rules, the 0DTE and 14 DTE grades, the Trend-Day Breakout Exception, the session windows, and the $1 strike. `node test/spotcheck.mjs` and `python3 test/reference_check.py` recompute the live bar independently and should agree.
 
 ## Run it locally
 
