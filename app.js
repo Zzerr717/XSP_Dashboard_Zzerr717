@@ -278,7 +278,7 @@ function summary(result) {
 
 function renderChecks(id, result) {
   const host = document.getElementById(id);
-  host.replaceChildren(
+  host.replaceChildren(...[
     h("div", { class: "verdict-row" }, [
       h("div", { class: `verdict ${result.go ? "go" : "nogo"}`, text: result.go ? "GO" : "NO-GO" }),
       h("div", { class: "score", text: `${result.passed} of ${result.total}` }),
@@ -293,7 +293,7 @@ function renderChecks(id, result) {
         h("small", { text: check.detail }),
       ]),
     ])),
-  );
+  ].filter(Boolean));
 }
 
 function definition(label, value) {

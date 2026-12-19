@@ -559,7 +559,7 @@ export function applyTrendDayChecklist(call, exception, rsi, extended) {
       pass: exception?.triggered === true,
       detail: exception?.triggered
         ? `${TREND_DAY_EXCEPTION_LABEL}. ${TREND_DAY_EXCEPTION_REMINDER}`
-        : `Exception stays off. ${(exception?.failed || []).map((item) => item.detail).join(" ")} Conservative RSI 72 and extension blocks stay on.`,
+        : `Exception stays off. Failed: ${(exception?.failed || []).map((item) => item.name).join(", ") || "one or more gates"}. Conservative RSI 72 and extension blocks stay on.`,
     });
   }
   const passed = checks.filter((item) => item.pass).length;
@@ -579,8 +579,9 @@ export function profitTakeZone(price, targets = []) {
   if (!Number.isFinite(price) || price <= 0) return null;
   const low = price + 2.5;
   const high = price + 3.5;
-  const magnet = (targets || []).find((item) => item && Number.isFinite(item.price) && item.price >= price + 2.5 && item.price <= price + 3.5)
-    || (targets || []).find((item) => item && Number.isFinite(item.price) && item.price > price + 0.05)
+  const magnets = (targets || []).filter((item) => item && Number.isFinite(item.price) && !/1σ/.test(item.label || ""));
+  const magnet = magnets.find((item) => item.price >= price + 2.5 && item.price <= price + 3.5)
+    || magnets.find((item) => item.price > price + 0.05)
     || null;
   const magnetText = magnet
     ? ` Nearby ${magnet.label} magnet ${magnet.price.toFixed(2)}.`
