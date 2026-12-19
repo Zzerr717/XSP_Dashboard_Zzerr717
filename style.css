@@ -173,6 +173,24 @@ button:disabled { opacity: 0.6; cursor: wait; }
 .session-pill.late { background: rgba(245, 176, 66, 0.16); color: var(--warn); }
 .session-pill.hard-no, .session-pill.closed { background: rgba(255, 93, 115, 0.12); color: #ffc4ce; }
 .grade-line { margin: 0 0 8px; font-weight: 760; }
+.exception-badge {
+  display: inline-block;
+  margin: 8px 0 0;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 760;
+  letter-spacing: 0.04em;
+  background: rgba(245, 176, 66, 0.16);
+  color: var(--warn);
+  border: 1px solid rgba(245, 176, 66, 0.4);
+}
+.exception-note, .profit-take {
+  margin: 8px 0 0;
+  color: var(--text);
+  font-size: 14px;
+}
+.profit-take { color: var(--warn); }
 .strike {
   margin-top: 8px;
   background: var(--card-2);

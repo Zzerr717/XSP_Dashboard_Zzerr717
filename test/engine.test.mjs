@@ -12,11 +12,14 @@ import {
   ema,
   etParts,
   evaluateChecks,
+  evaluateTrendDayBreakout,
   expectedMove,
   floorPivots,
+  isMorningTrendBar,
   judge0dteCall,
   judge2WeekCall,
   macd,
+  profitTakeZone,
   rthEndSec,
   rsiWilder,
   sessionFractionRemaining,
@@ -589,6 +592,8 @@ test("a completed prime-hour breakout is a 0DTE GO with a $1 strike, including w
   const strike = nearest <= calm.headerPrice ? nearest : nearest - 1;
   assert.equal(calm.plans.dte0.strike.strike, strike);
   assert.equal(calm.plans.dte0.strike.spread, null);
+  assert.match(calm.plans.dte0.profitTake.detail, /\$150–\$200 Profit-Take Zone/);
+  assert.match(calm.plans.dte0.profitTake.detail, /not a guaranteed fill/);
   assert.ok(calm.readings.rsi > 50 && calm.readings.rsi <= 68);
   assert.ok(calm.chart.h1.levels.some((level) => level.label === "+1σ"));
   const manual = calm.headerPrice * (16 / 100) * Math.sqrt(14 / 365);
@@ -613,6 +618,261 @@ test("a completed prime-hour breakout is a 0DTE GO with a $1 strike, including w
   assert.equal(hardNo.decision.clock.id, "hard-no");
   assert.equal(hardNo.decision.dte0.verdict, "NO-GO");
   assert.equal(hardNo.plans.dte0.strike, null);
+});
+
+function trendDayCtx(overrides = {}) {
+  return {
+    barT: et(9, 30),
+    marketOpen: true,
+    signalToday: true,
+    clockId: "prime",
+    rsi: 73,
+    open: 712.1,
+    high: 716.05,
+    low: 712.0,
+    close: 716.0,
+    atr: 2.45,
+    ema9: 711.9,
+    ema20: 709.4,
+    aboveVwap: true,
+    volRatio: 1.93,
+    vix: 18.92,
+    vixFallingOnBar: true,
+    hist: 0.42,
+    histPrev: 0.21,
+    pdh: 713.4,
+    orh: 713.8,
+    dailyResistances: [
+      { label: "PDH", price: 713.4 },
+      { label: "R1", price: 722.5 },
+      { label: "Swing high", price: 724.0 },
+    ],
+    ...overrides,
+  };
+}
+
+test("a gated 9:30 or 10:30 trend-day breakout can override RSI 72–76 and the extension block", () => {
+  assert.equal(isMorningTrendBar(et(9, 30)), true);
+  assert.equal(isMorningTrendBar(et(10, 30)), true);
+  assert.equal(isMorningTrendBar(et(11, 30)), false);
+
+  const morning = evaluateTrendDayBreakout(trendDayCtx());
+  assert.equal(morning.triggered, true, morning.failed.map((item) => item.detail).join(" | "));
+  assert.ok(morning.rangeRatio >= 1.65 - 0.02);
+  assert.ok(morning.closePosition >= 0.99 - 0.01);
+  assert.equal(morning.brokePdh, true);
+
+  const tenThirty = evaluateTrendDayBreakout(trendDayCtx({ barT: et(10, 30), clockId: "midday" }));
+  assert.equal(tenThirty.triggered, true, tenThirty.failed.map((item) => item.detail).join(" | "));
+
+  const go = judge0dteCall({
+    ...openPrime,
+    rsi: 73,
+    vix: 18.92,
+    vixFallingOnBar: true,
+    volRatio: 1.93,
+    checks: passingChecks({
+      rsi: false,
+      extension: false,
+      rsiDetail: "RSI 73.0 is above 72. Do not chase.",
+      extensionDetail: "Extended / Mean-Reversion Risk.",
+    }),
+    trendDayException: morning,
+  });
+  assert.equal(go.verdict, "GO");
+  assert.equal(go.exception, true);
+  assert.equal(go.showStrike, true);
+  assert.match(go.exceptionLabel, /TREND-DAY BREAKOUT EXCEPTION · ELEVATED RSI/);
+  assert.match(go.exceptionReminder, /tight stop/);
+  const strike = callStrikeIdea(716.0, { expectedMove: 4.2, vix: 18.92, horizon: "0dte" });
+  assert.equal(strike.strike, 716);
+  const zone = profitTakeZone(716.0, [{ label: "R1", price: 719.1 }]);
+  assert.match(zone.detail, /\$150–\$200 Profit-Take Zone/);
+  assert.match(zone.detail, /\+\$2\.50 to \+\$3\.50/);
+  assert.match(zone.detail, /not a guaranteed fill/);
+});
+
+test("trend-day exception stays NO-GO when any conservative gate fails", () => {
+  const fails = [
+    ["RSI above 76", { rsi: 76.1 }],
+    ["VIX at 20", { vix: 20 }],
+    ["VIX rising on the bar", { vixFallingOnBar: false }],
+    ["volume under 1.50×", { volRatio: 1.49 }],
+    ["close below the top 20%", { close: 714.6, high: 716.05, low: 712.0 }],
+    ["range under 1.0× ATR", { high: 713.9, low: 712.0, close: 713.85, atr: 2.45 }],
+    ["11:30 midday bar", { barT: et(11, 30), clockId: "midday" }],
+    ["3:30 PM bar", { barT: et(15, 30), clockId: "hard-no" }],
+    ["market closed", { marketOpen: false, clockId: "closed" }],
+    ["immediate overhead resistance", { dailyResistances: [{ label: "R1", price: 716.4 }] }],
+  ];
+  for (const [name, override] of fails) {
+    const got = evaluateTrendDayBreakout(trendDayCtx(override));
+    assert.equal(got.triggered, false, name);
+  }
+
+  const blocked = judge0dteCall({
+    ...openPrime,
+    rsi: 76.4,
+    vix: 18.92,
+    checks: passingChecks({ rsi: false, rsiDetail: "RSI 76.4 is above 72. Do not chase." }),
+    trendDayException: evaluateTrendDayBreakout(trendDayCtx({ rsi: 76.4 })),
+  });
+  assert.equal(blocked.verdict, "NO-GO");
+  assert.equal(blocked.exception, false);
+  assert.equal(blocked.showStrike, false);
+  assert.match(blocked.blockers.join(" "), /76/);
+
+  const stillChase = judge0dteCall({
+    ...openPrime,
+    rsi: 73,
+    checks: passingChecks({ rsi: false, rsiDetail: "RSI 73.0 is above 72. Do not chase." }),
+  });
+  assert.equal(stillChase.verdict, "NO-GO");
+  assert.match(stillChase.reason, /72/);
+});
+
+function buildTrendDayTape({
+  up = 0.18,
+  down = 0.34,
+  lastJump = 2.8,
+  vix = 18.92,
+  vol = 1_930_000,
+  vixNow = 18.92,
+  vixPrevHour = 19.25,
+  closeHaircut = 0.03,
+  signalHour = 9,
+  signalMin = 30,
+  overhead = false,
+} = {}) {
+  const days = weekdayHours();
+  const hours = [[9, 30], [10, 30], [11, 30], [12, 30], [13, 30], [14, 30], [15, 30]];
+  let price = 700;
+  const xsp1h = [];
+  const spy1h = [];
+  for (const day of days) {
+    for (const [hour, minute] of hours) {
+      const pullback = xsp1h.length % 3 === 0;
+      const open = price;
+      const close = pullback ? price - down : price + up;
+      const high = Math.max(open, close) + 0.35;
+      const low = Math.min(open, close) - 0.3;
+      const bar = { t: stamp(day, hour, minute), o: open, h: high, l: low, c: close, v: 0 };
+      xsp1h.push(bar);
+      spy1h.push({ ...bar, v: 1_000_000 });
+      price = close;
+    }
+  }
+  const signalT = stamp(15, signalHour, signalMin);
+  const signal = xsp1h.find((bar) => bar.t === signalT);
+  const prevClose = xsp1h[xsp1h.indexOf(signal) - 1].c;
+  signal.o = prevClose + 0.04;
+  signal.l = prevClose - 0.06;
+  signal.c = prevClose + lastJump;
+  signal.h = signal.c + closeHaircut;
+  const spySignal = spy1h.find((bar) => bar.t === signalT);
+  Object.assign(spySignal, { o: signal.o, h: signal.h, l: signal.l, c: signal.c, v: vol });
+
+  const spy5 = [];
+  const xsp5 = [];
+  const endMin = signalHour * 60 + signalMin + 60;
+  for (let minute = 9 * 60 + 30; minute < endMin; minute += 5) {
+    const hour = Math.floor(minute / 60);
+    const min = minute % 60;
+    const close = minute < endMin - 30 ? Math.min(signal.o + 0.3, signal.c - 0.2) : signal.c - 0.04;
+    const bar = { t: stamp(15, hour, min), o: close - 0.08, h: Math.min(close + 0.06, signal.h), l: close - 0.1, c: close, v: 80_000 };
+    spy5.push(bar);
+    xsp5.push({ ...bar, v: 0 });
+  }
+
+  const daily = [];
+  for (let i = 0; i < 80; i++) {
+    const day = 15 - (79 - i);
+    const close = 670 + i * 0.4;
+    daily.push({ t: stamp(day, 16, 0), o: close - 0.3, h: close + 0.5, l: close - 0.6, c: close, v: 1 });
+  }
+  const priorDaily = daily[daily.length - 2];
+  priorDaily.h = signal.c - 1.1;
+  priorDaily.c = Math.min(priorDaily.c, priorDaily.h - 0.8);
+  priorDaily.l = Math.min(priorDaily.l, priorDaily.c - 1.2);
+  for (let i = 0; i < daily.length - 2; i++) daily[i].h = Math.min(daily[i].h, priorDaily.h - 0.5);
+  if (overhead) daily[daily.length - 4].h = signal.c + 0.28;
+
+  const vixBars = [];
+  for (let i = 0; i < 40; i++) {
+    vixBars.push({ t: stamp(15 - (39 - i), 16, 0), o: 19.35, h: 19.35, l: 19.35, c: i === 39 ? vix : 19.35, v: 0 });
+  }
+  const quote = (level) => ({ price: level, changePct: null, bars: [{ t: stamp(14, 16, 0), o: level, h: level, l: level, c: level, v: 0 }] });
+  const vixHours = [[8, 30], [9, 30], [10, 30], [11, 30], [12, 30]].map(([hour, minute]) => {
+    const afterSignal = hour > signalHour || (hour === signalHour && minute >= signalMin);
+    const close = afterSignal ? vixNow : vixPrevHour;
+    return { t: stamp(15, hour, minute), o: vixPrevHour, h: Math.max(vixPrevHour, close), l: Math.min(vixPrevHour, close), c: close, v: 0 };
+  });
+  return {
+    warnings: [],
+    calendar: [],
+    headlines: [],
+    leaders: {},
+    xsp1h: { price: signal.c, bars: xsp1h },
+    spy1h: { price: signal.c, bars: spy1h },
+    xsp5m: { bars: xsp5 },
+    spy5m: { bars: spy5 },
+    xsp1d: { price: signal.c, bars: daily },
+    xsp1w: { bars: [] },
+    spy1d: { price: signal.c, bars: daily },
+    vix1d: { price: vix, bars: vixBars },
+    vix1h: { bars: vixHours },
+    vix1dQuote: quote(12.4),
+    vix9d: quote(18.3),
+    vix3m: quote(20.1),
+    vvix: quote(88),
+    vixLevel: vix,
+  };
+}
+
+test("analyze marks a 9:30 trend-day breakout as a 0DTE GO with a $1 strike", () => {
+  const got = analyze(buildTrendDayTape(), stamp(15, 11, 0));
+  assert.equal(got.error, undefined);
+  assert.ok(got.readings.rsi >= 72 && got.readings.rsi <= 76, `RSI ${got.readings.rsi}`);
+  assert.equal(got.vol.vix, 18.92);
+  assert.ok(got.readings.volRatio >= 1.9);
+  assert.equal(got.decision.trendDayException.triggered, true, got.decision.trendDayException.failed.map((item) => item.id).join(","));
+  assert.equal(got.decision.dte0.verdict, "GO", got.decision.dte0.reason);
+  assert.equal(got.decision.dte0.exception, true);
+  assert.match(got.decision.dte0.exceptionLabel, /TREND-DAY BREAKOUT EXCEPTION · ELEVATED RSI/);
+  assert.equal(got.decision.dte0.showStrike, true);
+  assert.equal(got.plans.dte0.strike.strike, Math.round(got.headerPrice) <= got.headerPrice ? Math.round(got.headerPrice) : Math.round(got.headerPrice) - 1);
+  assert.match(got.plans.dte0.profitTake.detail, /\$150–\$200/);
+  assert.equal(got.call0dte.exception, true);
+  assert.equal(got.call.go, false);
+
+  const ten = analyze(buildTrendDayTape({ signalHour: 10, signalMin: 30 }), stamp(15, 11, 40));
+  assert.equal(ten.decision.dte0.verdict, "GO", ten.decision.dte0.reason);
+  assert.equal(ten.decision.dte0.exception, true);
+});
+
+test("analyze keeps the conservative NO-GO when a trend-day gate fails", () => {
+  const cases = [
+    ["RSI above 76", buildTrendDayTape({ lastJump: 4.0 }), stamp(15, 11, 0)],
+    ["VIX at 20", buildTrendDayTape({ vix: 20, vixNow: 20 }), stamp(15, 11, 0)],
+    ["VIX rising", buildTrendDayTape({ vixNow: 19.6 }), stamp(15, 11, 0)],
+    ["volume under 1.50×", buildTrendDayTape({ vol: 1_200_000 }), stamp(15, 11, 0)],
+    ["close below top 20%", buildTrendDayTape({ closeHaircut: 1.1 }), stamp(15, 11, 0)],
+    ["11:30 bar", buildTrendDayTape({ signalHour: 11, signalMin: 30 }), stamp(15, 12, 40)],
+    ["overhead resistance", buildTrendDayTape({ overhead: true }), stamp(15, 11, 0)],
+    ["market closed", buildTrendDayTape(), stamp(15, 18, 5)],
+  ];
+  for (const [name, raw, now] of cases) {
+    const got = analyze(raw, now);
+    assert.equal(got.error, undefined, name);
+    assert.equal(got.decision.dte0.verdict, "NO-GO", `${name}: ${got.decision.dte0.reason}`);
+    assert.equal(got.decision.dte0.exception, false, name);
+    assert.equal(got.plans.dte0.strike, null, name);
+    assert.ok(got.decision.dte0.blockers.length > 0, name);
+  }
+  const chase = analyze(buildTrendDayTape({ lastJump: 4.0 }), stamp(15, 11, 0));
+  assert.match(chase.decision.dte0.blockers.join(" "), /76|72|Extended/);
+  const thin = analyze(buildTrendDayTape({ vol: 1_200_000 }), stamp(15, 11, 0));
+  assert.match(thin.decision.dte0.blockers.join(" "), /RSI|72|Extended/);
 });
 
 test("the developing week is not a completed swing week", () => {

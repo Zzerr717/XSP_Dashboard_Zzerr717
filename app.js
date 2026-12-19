@@ -278,11 +278,13 @@ function summary(result) {
 
 function renderChecks(id, result) {
   const host = document.getElementById(id);
-  host.replaceChildren(
+  host.replaceChildren(...[
     h("div", { class: "verdict-row" }, [
       h("div", { class: `verdict ${result.go ? "go" : "nogo"}`, text: result.go ? "GO" : "NO-GO" }),
       h("div", { class: "score", text: `${result.passed} of ${result.total}` }),
     ]),
+    result.exception ? h("p", { class: "exception-badge", text: "TREND-DAY BREAKOUT EXCEPTION · ELEVATED RSI" }) : null,
+    result.exception ? h("p", { class: "exception-note", text: "Elevated RSI morning trend-day breakout—use a tight stop (bar low / VWAP) and take profits quickly into strength." }) : null,
     h("p", { class: "why", text: summary(result) }),
     ...result.checks.map((check) => h("div", { class: `check ${check.pass ? "pass" : "fail"}` }, [
       h("span", { class: "mark", text: check.pass ? "PASS" : "FAIL" }),
@@ -291,7 +293,7 @@ function renderChecks(id, result) {
         h("small", { text: check.detail }),
       ]),
     ])),
-  );
+  ].filter(Boolean));
 }
 
 function definition(label, value) {
@@ -321,6 +323,8 @@ function renderDecision(model) {
     h("p", { class: "kicker", text: "0DTE call" }),
     h("p", { class: `decision-verdict ${callTone}`, text: call.label }),
     call.grade && call.grade !== "NO-GO" ? h("p", { class: "kicker", text: `Grade ${call.grade}` }) : null,
+    call.exception ? h("p", { class: "exception-badge", text: call.exceptionLabel || "TREND-DAY BREAKOUT EXCEPTION · ELEVATED RSI" }) : null,
+    call.exception ? h("p", { class: "exception-note", text: call.exceptionReminder || "Elevated RSI morning trend-day breakout—use a tight stop (bar low / VWAP) and take profits quickly into strength." }) : null,
     h("p", { class: "decision-why", text: call.reason }),
   ].filter(Boolean));
   swingHost.replaceChildren(...[
@@ -400,7 +404,10 @@ function renderPlans(model) {
   const zeroKids = [
     h("h2", { text: "0DTE trade plan" }),
     h("p", { class: `grade-line ${zeroTone}`, text: zero.judge.verdict === "GO" ? `Grade ${zero.judge.grade} · high-probability call` : zero.judge.verdict === "WATCH" ? `Grade ${zero.judge.grade} · selective` : "NO-GO · stand down" }),
+    zero.judge.exception ? h("p", { class: "exception-badge", text: zero.judge.exceptionLabel || "TREND-DAY BREAKOUT EXCEPTION · ELEVATED RSI" }) : null,
+    zero.judge.exception ? h("p", { class: "exception-note", text: zero.judge.exceptionReminder || "Elevated RSI morning trend-day breakout—use a tight stop (bar low / VWAP) and take profits quickly into strength." }) : null,
     renderStrike(zero.strike, zero.zone),
+    zero.profitTake ? h("p", { class: "profit-take", text: zero.profitTake.detail }) : null,
     zero.strike && zero.judge.verdict !== "GO" ? renderBlockers("Why this is not a full GO", zero.judge.blockers, true) : null,
     zero.strike ? null : renderBlockers("Why not to enter", zero.judge.blockers.length ? zero.judge.blockers : [zero.judge.reason]),
     zero.judge.warning ? h("p", { class: "banner vix-warn", text: zero.judge.warning }) : null,
@@ -789,7 +796,7 @@ function paint(next) {
   renderPlans(next);
   renderFlag(next);
   renderHorizons(next);
-  renderChecks("call", next.call);
+  renderChecks("call", next.call0dte || next.call);
   renderChecks("put", next.put);
   renderReadings(next);
   renderLevels(next);
